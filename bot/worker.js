@@ -195,10 +195,16 @@ async function registrar(cx, it, s, e) {
   else t = await crear(cx, Object.assign({ nombre, habilidad: hab }, a));
   t.usado = true; cx.anclados.add(t.id);
   vivas(cx).forEach((o) => {
-    if (o === t || !conHora(o)) return;
-    const f = solapa(o);
-    if (/sin registrar/i.test(o.nombre) && f > 0) { cambiar(cx, o, { archivar: true }); return; }
-    if (f >= 0.5 && !o.usado && parecido(o, nombre, hab)) cambiar(cx, o, { archivar: true });
+    if (o === t || !conHora(o) || o.usado) return;
+    const a0 = ms(o.inicio), b0 = ms(o.fin);
+    if (!(a0 < e && b0 > s)) return;
+    if (/sue[ñn]o/i.test(o.nombre) && duracion(o) >= 180 && !/sue[ñn]o/i.test(nombre)) return;
+    if (!o.hecho && o.estado !== "En progreso") { if (parecido(o, nombre, hab) && solapa(o) >= 0.5) cambiar(cx, o, { archivar: true }); return; }
+    /* algo ya registrado que se pisa con lo que acaba de contar: lo nuevo manda */
+    if (a0 >= s && b0 <= e) { cambiar(cx, o, { archivar: true }); cx.log.push("🧹 Saqué " + o.nombre + " " + hm(a0) + "–" + hm(b0) + " (quedaba tapado)"); }
+    else if (a0 < s && b0 > e) { cambiar(cx, o, { fin: aISO(s), min: Math.round((s - a0) / M) }); }
+    else if (a0 < s) cambiar(cx, o, { fin: aISO(s), min: Math.round((s - a0) / M) });
+    else cambiar(cx, o, { inicio: aISO(e), min: Math.round((b0 - e) / M) });
   });
   cx.log.push("✅ " + t.nombre + " " + hm(s) + "–" + hm(e) + " (" + min + " min)");
   return t;
@@ -386,10 +392,11 @@ function sanear(cx) {
     if (hechos.length || del.some((t) => t.estado === "En progreso")) pend.forEach((t) => cambiar(cx, t, { archivar: true }));
     else pend.slice(1).forEach((t) => cambiar(cx, t, { archivar: true }));
   });
-  const reg = vivas(cx).filter((t) => (t.hecho || t.estado === "En progreso") && t.habilidad && conHora(t)).sort((a, b) => ms(a.inicio) - ms(b.inicio));
+  const reg = vivas(cx).filter((t) => (t.hecho || t.estado === "En progreso") && conHora(t)).sort((a, b) => ms(a.inicio) - ms(b.inicio));
   for (let i = 0; i < reg.length; i++) for (let j = i + 1; j < reg.length; j++) {
     const a = reg[i], b = reg[j];
-    if (a.archivado || b.archivado || a.habilidad !== b.habilidad) continue;
+    if (a.archivado || b.archivado) continue;
+    if ((/sue[ñn]o/i.test(a.nombre) && duracion(a) >= 180) || (/sue[ñn]o/i.test(b.nombre) && duracion(b) >= 180)) continue;
     const o = Math.min(ms(a.fin), ms(b.fin)) - Math.max(ms(a.inicio), ms(b.inicio));
     if (o <= 0) continue;
     const corto = Math.min(ms(a.fin) - ms(a.inicio), ms(b.fin) - ms(b.inicio));
@@ -596,6 +603,7 @@ function prompt(hoy, ahora, tareasHoy, totales, texto, hayAudio, fechaReal, prox
     "'recién termino, 35 minutos con el negocio, en el medio estuve dando vueltas. Ahora en 5 estudio física' -> {\"hecho\":[{\"nombre\":\"Tiempo muerto\"},{\"nombre\":\"Trabajo Diario\",\"habilidad\":\"Trabajo\",\"min\":35,\"detalle\":\"negocio\"}],\"ahora\":{\"nombre\":\"Estudio Física\",\"habilidad\":\"Estudios\",\"en\":5}}",
     "'terminé la consulta de física, fueron 90 minutos; vuelvo a casa, media hora, y después media hora de negocio y estudio informática' -> {\"hecho\":[{\"nombre\":\"Consulta Física\",\"habilidad\":\"Estudios\",\"min\":90}],\"ahora\":{\"nombre\":\"Traslado a casa\",\"min\":30,\"en\":0},\"despues\":[{\"nombre\":\"Trabajo Diario\",\"habilidad\":\"Trabajo\",\"min\":30},{\"nombre\":\"Estudio Informática\",\"habilidad\":\"Estudios\"}]}",
     "'ahora almuerzo, a las 15:20 salgo para la facu, consulta de física a las 16, vuelvo y estudio informática full. No voy al gimnasio' -> {\"ahora\":{\"nombre\":\"Almuerzo\",\"min\":30,\"en\":0},\"fijos\":[{\"nombre\":\"Traslado a la facultad\",\"desde\":\"15:20\",\"hasta\":\"16:00\"},{\"nombre\":\"Consulta Física\",\"habilidad\":\"Estudios\",\"desde\":\"16:00\",\"hasta\":\"17:30\"},{\"nombre\":\"Traslado a casa\",\"desde\":\"17:30\",\"min\":40}],\"despues\":[{\"nombre\":\"Estudio Informática\",\"habilidad\":\"Estudios\"}],\"no_hace\":[\"Ejercicio\"]}",
+    "Corrección larga con horas (lo que dice reemplaza lo que había): 'no, el trabajo de 6 a 6:30 no existió; física terminó 5:45, es el módulo de 4 a 5:45; de 5:45 a 7 social con mi primo; de 7 a 8:30 pádel; la cena borrala; 8:30 a 9 me bañé; 9 a 10:45 cené y preparé la compu; marca personal no la hice; recién 10 min de trabajo; ahora un módulo de física' -> {\"borrar\":[{\"nombre\":\"Trabajo Diario\",\"hora\":\"18:00\"},{\"nombre\":\"Cena\",\"hora\":\"19:00\"},{\"nombre\":\"Marca Personal\",\"hora\":\"20:30\"}],\"hecho\":[{\"nombre\":\"Estudio Física\",\"habilidad\":\"Estudios\",\"desde\":\"16:00\",\"hasta\":\"17:45\"},{\"nombre\":\"Social: con mi primo\",\"desde\":\"17:45\",\"hasta\":\"19:00\"},{\"nombre\":\"Social: pádel con mi primo\",\"desde\":\"19:00\",\"hasta\":\"20:30\"},{\"nombre\":\"Ducha\",\"desde\":\"20:30\",\"hasta\":\"21:00\"},{\"nombre\":\"Cena\",\"desde\":\"21:00\",\"hasta\":\"22:45\",\"detalle\":\"cené y preparé la compu\"},{\"nombre\":\"Trabajo Diario\",\"habilidad\":\"Trabajo\",\"min\":10}],\"ahora\":{\"nombre\":\"Estudio Física\",\"habilidad\":\"Estudios\",\"min\":75,\"en\":0}}. Usá SIEMPRE horas de 24 h para la tarde/noche ('6' de la tarde = 18:00).",
     "'dormí la siesta, media hora' -> {\"hecho\":[{\"nombre\":\"Siesta\",\"habilidad\":\"Sueño\",\"min\":30}]}",
     "FORMATO: {\"transcripcion\":\"\",\"hecho\":[],\"ahora\":null,\"despues\":[],\"fijos\":[],\"no_hace\":[],\"planificar\":null,\"corregir\":[],\"borrar\":[],\"fin_del_dia\":false,\"dormir\":null,\"estado\":[],\"respuesta\":\"\"}"
   ].join("\n");
@@ -699,6 +707,7 @@ async function procesar(env, msg) {
     const cx = await cargarDia(env, hoy);
     const proximas = await tareasDesde(env, sumarDias(hoy, 1), sumarDias(hoy, 10));
     const stats = await estadisticas(env, hoy, 7);
+    try { const H = await horasPorActividad(env, sumarDias(hoy, -6), hoy); stats.horas_semana = Object.fromEntries(Object.entries(H.tot).map(([k, v]) => [k, hhmm(v)])); stats.estudio_por_materia = Object.fromEntries(Object.entries(H.materias).map(([k, v]) => [k, hhmm(v)])); stats.sueno_por_noche = Object.fromEntries(Object.entries(H.noches).map(([k, v]) => [k, hhmm(v)])); } catch (e) {}
     const ayerT = (await tareasDesde(env, sumarDias(hoy, -1), hoy)).filter((t) => t.inicio && diaDe(t) === sumarDias(hoy, -1) && !/sin registrar/i.test(t.nombre));
     const mkPrompt = (tx, hayAudio) => prompt(hoy, ahora, vivas(cx).filter((t) => !/sin registrar/i.test(t.nombre) || true), totalesDe(cx.ts), tx, hayAudio, fechaReal, proximas, ayerT, stats);
     const partes = [{ text: mkPrompt(texto, !!audio) }];
@@ -849,34 +858,46 @@ async function asegurarHabitos(env, desdeFecha, dias) {
   return creados;
 }
 
-async function resumenSemanal(env) {
-  const hoy = fechaAR(new Date()), desde = sumarDias(hoy, -6);
-  const ts = await tareasDesde(env, desde, hoy);
-  const xp = {}, perdidos = {}, tareasPerdidas = [], muerto = {};
+/* Horas por actividad, calculadas por código (no por la IA) */
+const hhmm = (m) => { m = Math.round(m || 0); return Math.floor(m / 60) + " h " + pad(m % 60) + " min"; };
+async function horasPorActividad(env, desde, hasta) {
+  const ts = (await tareasDesde(env, desde, sumarDias(hasta, 1))).filter((t) => t.hecho && t.inicio && diaDe(t) >= desde && diaDe(t) <= hasta && !/\(duplicado|\(sobrante/i.test(t.nombre));
+  const tot = {}, materias = {}, porDia = {}, noches = {}, siestas = {};
   ts.forEach((t) => {
-    const h = t.habilidad || "?";
-    if (t.hecho && t.habilidad) xp[h] = (xp[h] || 0) + (t.min || 0) * 3;
-    const cat = t.hecho && !t.habilidad ? CATEGORIA(t.nombre) : null;
-    if (cat) muerto[cat] = (muerto[cat] || 0) + (t.min || 0);
-    if (t.pen) { perdidos[h] = (perdidos[h] || 0) + (t.perdidos || 0); tareasPerdidas.push(t.nombre + " (" + (t.inicio || "").slice(5, 10) + ")"); }
+    const m = t.min || 0, d = diaDe(t);
+    if (t.habilidad === "Sueño") { if (m >= 180) noches[d] = (noches[d] || 0) + m; else siestas[d] = (siestas[d] || 0) + m; return; }
+    const k = t.habilidad || CATEGORIA(t.nombre) || "Otros";
+    tot[k] = (tot[k] || 0) + m;
+    porDia[d] = porDia[d] || {}; porDia[d][k] = (porDia[d][k] || 0) + m;
+    if (t.habilidad === "Estudios") { const mt = (t.nombre.match(MATERIA) || [/consulta|cursada|parcial/i.test(t.nombre) ? "Facultad" : "Otro"])[0]; const base = { fisica: "Física", informatica: "Informática", calculo: "Cálculo", organizaci: "Organizaciones", quimica: "Química", algebra: "Álgebra" }; const n = base[norm(mt)] || (mt.charAt(0).toUpperCase() + mt.slice(1).toLowerCase()); materias[n] = (materias[n] || 0) + m; }
   });
-  const sueno = {};
-  ts.forEach((t) => { if (t.habilidad === "Sueño" && t.hecho && t.min > 0 && t.inicio) { const d = t.inicio.slice(0, 10); sueno[d] = (sueno[d] || 0) + t.min; } });
-  const sd = Object.keys(sueno).sort(), hs = (m) => Math.round(m / 6) / 10 + " h";
-  let lineaSueno = "";
-  if (sd.length) {
-    const prom = sd.reduce((a, d) => a + sueno[d], 0) / sd.length, mas = sd.reduce((a, d) => (sueno[d] > sueno[a] ? d : a)), menos = sd.reduce((a, d) => (sueno[d] < sueno[a] ? d : a));
-    lineaSueno = "\n😴 Sueño: promedio " + hs(prom) + " por día (" + sd.length + " días registrados). Más dormiste: " + mas.slice(5) + " con " + hs(sueno[mas]) + ". Menos dormiste: " + menos.slice(5) + " con " + hs(sueno[menos]) + ".";
-  }
-  const totXP = Object.values(xp).reduce((a, b) => a + b, 0), totP = Object.values(perdidos).reduce((a, b) => a + b, 0);
-  const datos = { desde, hasta: hoy, xp_ganado_aprox_por_habilidad: xp, total_xp: totXP, puntos_perdidos_por_habilidad: perdidos, total_puntos_perdidos: totP, minutos_por_categoria_sin_habilidad: muerto, tareas_no_hechas: tareasPerdidas.slice(0, 25), min_hechos_por_dia: resumen(ts, hoy) };
+  return { tot, materias, porDia, noches, siestas, dias: Object.keys(porDia).sort() };
+}
+async function resumenSemanal(env) {
+  const hoy = fechaLogica(new Date(Date.now() - 2 * 3600e3)), desde = sumarDias(hoy, -6);
+  const H = await horasPorActividad(env, desde, hoy);
+  const ts = await tareasDesde(env, desde, sumarDias(hoy, 1));
+  const pen = ts.filter((t) => t.pen && diaDe(t) >= desde && diaDe(t) <= hoy);
+  const totP = pen.reduce((a, t) => a + (t.perdidos || 0), 0);
+  const orden = ["Estudios", "Trabajo", "Lectura", "Espiritual", "Finanzas", "Marca Personal", "Ejercicio", "Social", "Comidas", "Traslados", "Compras y trámites", "Tiempo muerto", "Sin registrar", "Otros"];
+  const nombre = { Espiritual: "Meditar", Finanzas: "Inversiones" };
+  const n = H.dias.length || 1;
+  let txt = "📊 Semana " + desde.slice(8) + "/" + desde.slice(5, 7) + " al " + hoy.slice(8) + "/" + hoy.slice(5, 7) + " (" + H.dias.length + " días con registro)\n\n⏱️ Horas por actividad (total · promedio por día):\n";
+  orden.filter((k) => H.tot[k]).forEach((k) => { txt += "• " + (nombre[k] || k) + ": " + hhmm(H.tot[k]) + " · " + hhmm(H.tot[k] / n) + "\n"; });
+  if (Object.keys(H.materias).length) txt += "   Estudio por materia: " + Object.keys(H.materias).map((m) => m + " " + hhmm(H.materias[m])).join(", ") + "\n";
+  txt += "\n📅 Por día (estudio / trabajo):\n" + H.dias.map((d) => diaSemana(d).slice(0, 3) + " " + d.slice(8) + ": " + hhmm((H.porDia[d] || {}).Estudios) + " / " + hhmm((H.porDia[d] || {}).Trabajo)).join("\n") + "\n";
+  const nd = Object.keys(H.noches).sort();
+  if (nd.length) {
+    const prom = nd.reduce((a, d) => a + H.noches[d], 0) / nd.length, mx = nd.reduce((a, d) => (H.noches[d] > H.noches[a] ? d : a)), mn = nd.reduce((a, d) => (H.noches[d] < H.noches[a] ? d : a));
+    txt += "\n😴 Sueño (" + nd.length + " noches registradas): promedio " + hhmm(prom) + ". Más: noche del " + diaSemana(mx) + " " + mx.slice(8) + " (" + hhmm(H.noches[mx]) + "). Menos: noche del " + diaSemana(mn) + " " + mn.slice(8) + " (" + hhmm(H.noches[mn]) + ")." + (Object.keys(H.siestas).length ? " Siestas: " + hhmm(Object.values(H.siestas).reduce((a, b) => a + b, 0)) + "." : "") + "\n";
+  } else txt += "\n😴 Sueño: no hay noches registradas.\n";
+  txt += "\n⚠️ Hábitos sin cumplir: " + (pen.length ? pen.map((t) => t.nombre + " " + diaDe(t).slice(8) + "/" + diaDe(t).slice(5, 7)).join(", ") + " (" + totP + " puntos perdidos)" : "ninguno") + "\n";
   let analisis = "";
   try {
-    const r = await gemini(env, [{ text: "Sos el agente de Manu (rioplatense, directo). Escribí el resumen semanal en texto plano, sin markdown, máx 12 líneas: cuánto XP ganó, cuántos puntos perdió, en qué habilidad más, qué tareas no hizo, cuánto tiempo dedicó a lo social (cafés, amigos), compras, traslados, comidas, tiempo muerto y sin registrar (en horas, con una línea de lectura honesta), un diagnóstico honesto (¿se dedicó a lo importante? ¿hubo parciales esta semana? Cálculo y Organizaciones 24/11, Informática 27/11, Física 30/11) y 2 cosas concretas para mejorar la próxima semana. No inventes. Datos: " + JSON.stringify(datos) + '\nRespondé JSON: {"respuesta":""}' }]);
+    const r = await gemini(env, [{ text: "Sos el agente de Manu (rioplatense, directo, honesto). Con ESTOS números exactos (no inventes ni redondees distinto, no hables de XP), escribí en texto plano, sin markdown, máx 6 líneas: un diagnóstico honesto de la semana (¿le dedicó el tiempo a lo importante?, proporción estudio/trabajo, sueño, tiempo social y tiempo muerto, horas sin registrar como dato poco confiable) y 2 cambios concretos para la próxima semana. Datos: " + JSON.stringify(H) + " Hábitos penalizados: " + pen.length + '. Respondé JSON: {"respuesta":""}' }]);
     analisis = r.respuesta || "";
   } catch (e) {}
-  if (!analisis) analisis = "XP ganado: " + totXP + ". Puntos perdidos: " + totP + ". No hechas: " + (tareasPerdidas.join(", ") || "ninguna") + ".";
-  return "📊 Resumen de la semana (" + desde + " a " + hoy + ")\nXP ganado: " + totXP + " · Puntos perdidos: " + totP + lineaSueno + "\n\n" + analisis;
+  return txt + (analisis ? "\n🧠 " + analisis : "");
 }
 
 export default {
@@ -894,7 +915,7 @@ export default {
           if (r.plan) m += "\nEstudio y trabajo: hiciste " + Math.round(r.hecho / 6) / 10 + " h de " + Math.round(r.plan / 6) / 10 + " h planificadas (esto no penaliza).";
           await decir(env, env.ALLOWED_CHAT_ID, m, true);
         } else if (event.cron === "0 9 * * *") {
-          await asegurarHabitos(env, fechaAR(new Date()), 3);
+          await asegurarHabitos(env, fechaAR(new Date()), 1);
         } else if (event.cron === "0 1 * * 1") {
           await decir(env, env.ALLOWED_CHAT_ID, await resumenSemanal(env));
         }
