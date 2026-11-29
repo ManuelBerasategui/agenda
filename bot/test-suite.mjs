@@ -127,5 +127,14 @@ await cron("2026-12-02", "05:00", "0 8 * * *");
 check("no quedan pendientes de estudio del 1/12", !rows().some((r) => r.e === "Pendientes" && r.h === "Estudios" && r.i.startsWith("2026-12-01")));
 sinSuperposiciones();
 
+console.log("\n13) Lo que se cuenta tarde reemplaza 'Sin registrar' (no al revés)");
+reset();
+await msg(D, "10:00", { hecho: [{ nombre: "Estudio Física", habilidad: "Estudios", desde: "08:00", hasta: "09:00" }] });
+await msg(D, "13:00", { hecho: [{ nombre: "Almuerzo", desde: "12:00", hasta: "12:40" }] });
+await msg(D, "13:05", { hecho: [{ nombre: "Siesta", habilidad: "Sueño", desde: "12:40", hasta: "13:00" }, { nombre: "Estudio Física", habilidad: "Estudios", desde: "09:00", hasta: "11:50" }] });
+check("la siesta sigue registrada", buscar("Siesta", "Hecho").length === 1);
+check("no queda 'Sin registrar' tapando lo contado", !rows().some((r) => r.n === "Sin registrar" && r.i.length > 10 && hora(r.i) < "11:50" && hora(r.f) > "09:00"));
+sinSuperposiciones();
+
 console.log("\n" + (fallas ? "❌ " + fallas + " fallas" : "✅ TODO OK"));
 if (fallas) console.log(tabla());

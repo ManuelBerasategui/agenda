@@ -400,9 +400,10 @@ function sanear(cx) {
     const o = Math.min(ms(a.fin), ms(b.fin)) - Math.max(ms(a.inicio), ms(b.inicio));
     if (o <= 0) continue;
     const corto = Math.min(ms(a.fin) - ms(a.inicio), ms(b.fin) - ms(b.inicio));
-    const fuera = a.usado && !b.usado ? b : b.usado && !a.usado ? a : b;
+    const blando = (t) => /sin registrar|tiempo muerto/i.test(t.nombre);
+    const fuera = blando(a) && !blando(b) ? a : blando(b) && !blando(a) ? b : a.usado && !b.usado ? b : b.usado && !a.usado ? a : b;
     const queda = fuera === a ? b : a;
-    if (o >= corto * 0.5) { cambiar(cx, fuera, { archivar: true }); cx.log.push("🧹 Saqué " + fuera.nombre + " " + hm(ms(fuera.inicio)) + "–" + hm(ms(fuera.fin)) + " (se pisaba con " + queda.nombre + ", no cuento dos veces)"); }
+    if (o >= corto * 0.5) { cambiar(cx, fuera, { archivar: true }); if (!blando(fuera)) cx.log.push("🧹 Saqué " + fuera.nombre + " " + hm(ms(fuera.inicio)) + "–" + hm(ms(fuera.fin)) + " (se pisaba con " + queda.nombre + ", no cuento dos veces)"); }
     else if (ms(fuera.inicio) < ms(queda.fin) && ms(fuera.inicio) >= ms(queda.inicio)) { const ni = ms(queda.fin); cambiar(cx, fuera, { inicio: aISO(ni), min: Math.max(1, Math.round((ms(fuera.fin) - ni) / M)) }); }
     else { const nf = ms(queda.inicio); cambiar(cx, fuera, { fin: aISO(nf), min: Math.max(1, Math.round((nf - ms(fuera.inicio)) / M)) }); }
   }
@@ -577,6 +578,7 @@ function prompt(hoy, ahora, tareasHoy, totales, texto, hayAudio, fechaReal, prox
     "HASTA QUÉ HORA: si dice hasta qué hora se queda ('me quedo hasta las 2'), poné dormir:'02:00' (sin fin_del_dia). Si da un total de estudio en módulos ('dos módulos, 2 horas y media'), poné un ítem por módulo con sus minutos (75 y 75). 'Otros módulos más' sin cantidad: agregá módulos de 50-75 min hasta la hora que dijo.",
     "SUEÑO: siempre registralo cuando lo cuente, es clave para medir. 'me acosté 22:40 y me levanté 5:45' -> hecho {nombre:'Sueño', habilidad:'Sueño', desde:'22:40', hasta:'05:45', fecha: el día en que se acostó (si se acostó después de medianoche, igual es el día anterior)}. 'me levanté a las 5:45' sin decir cuándo se acostó: preguntalo en respuesta.",
     "ESTADÍSTICAS DE LOS ÚLTIMOS 7 DÍAS (minutos hechos por día y por habilidad o categoría; promedios sobre los días con registro): " + JSON.stringify(stats || {}),
+    "FECHA EN PREGUNTAS: si nombra una fecha ('28/11', 'el sábado'), respondé sobre ESA fecha aunque diga 'ayer'. Entre las 00:00 y las 05:00 el día de Manu sigue siendo " + hoy + ": si dice 'ayer' y nombra " + hoy.slice(8) + "/" + hoy.slice(5, 7) + ", es HOY. Siempre decí la fecha sobre la que respondés. Para '¿a qué hora?' usá bloques_hechos_ultimos_3_dias (horas reales). Para totales usá estudio_por_dia_h / trabajo_por_dia_h tal cual, sin recalcular.",
     "PREGUNTAS DE DATOS ('cuánto estudié esta semana', 'promedio por día', 'cuánto dormí', 'cuánto tiempo social'): respondé SIEMPRE con estos números, pasados a horas y minutos, aclarando cuántos días tienen registro. Nunca digas que no tenés los registros si están acá.",
     "MINUTOS HECHOS HOY POR HABILIDAD: " + JSON.stringify(totales),
     "PRÓXIMOS DÍAS (parciales, consultas, etc.): " + JSON.stringify((proximas || []).filter((t) => t.evento || /parcial|consulta|cursada|examen/i.test(t.nombre)).slice(0, 15).map((t) => ({ n: t.nombre, dia: (t.inicio || "").slice(0, 10), ini: t.inicio && t.inicio.length > 10 ? horaAR(new Date(ms(t.inicio))) : "" }))),
@@ -707,6 +709,13 @@ async function procesar(env, msg) {
     const cx = await cargarDia(env, hoy);
     const proximas = await tareasDesde(env, sumarDias(hoy, 1), sumarDias(hoy, 10));
     const stats = await estadisticas(env, hoy, 7);
+    try {
+      const t3 = (await tareasDesde(env, sumarDias(hoy, -2), sumarDias(hoy, 1))).filter((t) => t.hecho && conHora(t) && diaDe(t) >= sumarDias(hoy, -2) && diaDe(t) <= hoy);
+      stats.bloques_hechos_ultimos_3_dias = {};
+      t3.sort((a, b) => ms(a.inicio) - ms(b.inicio)).forEach((t) => { const d = diaDe(t); (stats.bloques_hechos_ultimos_3_dias[d] = stats.bloques_hechos_ultimos_3_dias[d] || []).push(horaAR(new Date(ms(t.inicio))) + "-" + horaAR(new Date(ms(t.fin))) + " " + t.nombre + " (" + t.min + ")"); });
+      stats.estudio_por_dia_h = {}; Object.keys(stats.minutos_por_dia || {}).forEach((d) => (stats.estudio_por_dia_h[d] = hhmm((stats.minutos_por_dia[d] || {}).Estudios || 0)));
+      stats.trabajo_por_dia_h = {}; Object.keys(stats.minutos_por_dia || {}).forEach((d) => (stats.trabajo_por_dia_h[d] = hhmm((stats.minutos_por_dia[d] || {}).Trabajo || 0)));
+    } catch (e) {}
     try { const H = await horasPorActividad(env, sumarDias(hoy, -6), hoy); stats.horas_semana = Object.fromEntries(Object.entries(H.tot).map(([k, v]) => [k, hhmm(v)])); stats.estudio_por_materia = Object.fromEntries(Object.entries(H.materias).map(([k, v]) => [k, hhmm(v)])); stats.sueno_por_noche = Object.fromEntries(Object.entries(H.noches).map(([k, v]) => [k, hhmm(v)])); } catch (e) {}
     const ayerT = (await tareasDesde(env, sumarDias(hoy, -1), hoy)).filter((t) => t.inicio && diaDe(t) === sumarDias(hoy, -1) && !/sin registrar/i.test(t.nombre));
     const mkPrompt = (tx, hayAudio) => prompt(hoy, ahora, vivas(cx).filter((t) => !/sin registrar/i.test(t.nombre) || true), totalesDe(cx.ts), tx, hayAudio, fechaReal, proximas, ayerT, stats);
