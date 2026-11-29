@@ -136,5 +136,21 @@ check("la siesta sigue registrada", buscar("Siesta", "Hecho").length === 1);
 check("no queda 'Sin registrar' tapando lo contado", !rows().some((r) => r.n === "Sin registrar" && r.i.length > 10 && hora(r.i) < "11:50" && hora(r.f) > "09:00"));
 sinSuperposiciones();
 
+console.log("\n14) Hábitos automáticos sin hora + gimnasio fijo hecho no se penaliza + cierre con detalle");
+reset();
+await cron(D, "06:00", "0 9 * * *");
+check("5 hábitos creados sin hora", rows().filter((r) => r.i === D).length === 5, rows().map((r) => r.n + "@" + r.i).join(","));
+await msg(D, "08:00", { planificar: { despertar: "08:00", dormir: "01:00", fijos: [{ nombre: "Ejercicio", habilidad: "Ejercicio", desde: "11:30", min: 90 }], bloques: [{ nombre: "Estudio Física", habilidad: "Estudios", min: 75 }, { nombre: "Trabajo Diario", habilidad: "Trabajo", min: 30 }], sin: [] } });
+check("cada hábito quedó con hora en el día (priorizando estudio sin descartarlos)", ["Meditar", "Lectura", "Estudiar Inversiones", "Marca Personal"].every((n) => buscar(n).some((r) => r.i.length > 10)), rows().filter((r)=>/Medit|Lect|Invers|Marca/.test(r.n)).map((r) => r.n + "@" + hora(r.i)).join(","));
+check("ejercicio una sola vez, a las 11:30", buscar("Ejercicio").length === 1 && buscar("Ejercicio").some((r) => hora(r.i) === "11:30"), buscar("Ejercicio").map((r) => hora(r.i)).join(","));
+sinSuperposiciones();
+await msg(D, "13:10", { hecho: [{ nombre: "Ejercicio", habilidad: "Ejercicio", desde: "11:30", hasta: "13:00" }] });
+await msg(D, "23:00", { no_hace: ["Estudiar Inversiones"] });
+const cierre = await cron(D2, "05:00", "0 8 * * *");
+console.log("    " + cierre.replace(/\n/g, " | "));
+check("ejercicio NO penalizado", !buscar("Ejercicio").some((r) => r.pen));
+check("inversiones aparece en el cierre con sus puntos", /Estudiar Inversiones \(-45 Finanzas\)/.test(cierre));
+check("estudio y trabajo por separado", /Estudio: .*Trabajo: /.test(cierre));
+
 console.log("\n" + (fallas ? "❌ " + fallas + " fallas" : "✅ TODO OK"));
 if (fallas) console.log(tabla());

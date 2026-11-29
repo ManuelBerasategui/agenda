@@ -438,13 +438,15 @@ function reordenar(cx, desdeMs, limiteForzado) {
   const vs = vivas(cx);
   const sue = vs.find((t) => /sue[ñn]o/i.test(t.nombre) && !t.hecho && conHora(t) && ms(t.inicio) > desdeMs);
   const limite = limiteForzado || (sue ? ms(sue.inicio) : enHora(cx.dia, "02:00"));
+  const habSinHora = (t) => !conHora(t) && esHabito(t) && !t.hecho && !t.pen && t.estado !== "En progreso" && !cx.cerrado;
+  vs.filter(habSinHora).forEach((t) => { const d = (t.min || HABITOS[t.habilidad] || 30) * M; t.inicio = aISO(desdeMs); t.fin = aISO(desdeMs + d); t.sinHora = true; });
   const esFija = (t) => t.hecho || t.estado === "En progreso" || t.evento || cx.anclados.has(t.id) || FIJO_NOMBRE.test(t.nombre) || !conHora(t);
   const ocupado = vs.filter((t) => conHora(t) && esFija(t) && !t.hecho && ms(t.fin) > desdeMs).map((t) => [ms(t.inicio), ms(t.fin)])
     .concat(vs.filter((t) => t.hecho && conHora(t) && ms(t.fin) > desdeMs).map((t) => [ms(t.inicio), ms(t.fin)]));
   /* comidas que quedaron muy atrás y nunca se reportaron: ya fueron, se sacan */
   vs.filter((t) => conHora(t) && !esFija(t) && comidaDe(t.nombre) && ms(t.inicio) < desdeMs - 90 * M).forEach((t) => cambiar(cx, t, { archivar: true }));
   const flex = vivas(cx).filter((t) => conHora(t) && !esFija(t));
-  const orden = (t) => { const i = cx.prioridad.indexOf(t.id); return i >= 0 ? i - 1000 : ms(t.inicio); };
+  const orden = (t) => { const i = cx.prioridad.indexOf(t.id); if (i >= 0) return i - 1000; if (t.sinHora) return /medit/i.test(t.nombre) ? -2000 : 9e15; return ms(t.inicio); };
   flex.sort((a, b) => orden(a) - orden(b));
   const items = flex.map((t) => { const c = comidaDe(t.nombre); return { t, dur: duracion(t) * M, comida: !!c, partible: !c && (t.habilidad === "Estudios" || t.habilidad === "Trabajo") && !FIJO_NOMBRE.test(t.nombre), desde: c && COMIDA[c] ? enHora(cx.dia, hh(COMIDA[c])) : 0 }; });
   let { puestos, afuera } = colocar(items, ocupado, r5(desdeMs), limite);
@@ -459,7 +461,7 @@ function reordenar(cx, desdeMs, limiteForzado) {
   }
   afuera = afuera.concat(sacados);
   const partes = puestos.filter((p) => p[0].nuevo); puestos = puestos.filter((p) => !p[0].nuevo);
-  puestos.forEach(([it, s, e]) => { if (ms(it.t.inicio) !== s || ms(it.t.fin) !== e) cambiar(cx, it.t, { inicio: aISO(s), fin: aISO(e), min: Math.round((e - s) / M) }); });
+  puestos.forEach(([it, s, e]) => { if (it.t.sinHora || ms(it.t.inicio) !== s || ms(it.t.fin) !== e) cambiar(cx, it.t, { inicio: aISO(s), fin: aISO(e), min: Math.round((e - s) / M) }); });
   partes.forEach(([it, s, e]) => { cx.porCrear = (cx.porCrear || []).concat([{ nombre: it.t.nombre, habilidad: it.t.habilidad, inicio: aISO(s), fin: aISO(e), min: Math.round((e - s) / M), estado: "Pendientes" }]); });
   /* lo que pidió explícitamente nunca se cae: se pone igual a continuación (hasta las 05:00) */
   const pedidos = afuera.filter((it) => !it.t.relleno && !cx.planificando && (cx.prioridad.indexOf(it.t.id) >= 0 || cx.anclados.has(it.t.id)));
@@ -475,7 +477,7 @@ function reordenar(cx, desdeMs, limiteForzado) {
     if (!esHabito(it.t) && (it.t.habilidad === "Estudios" || it.t.habilidad === "Trabajo")) {
       cambiar(cx, it.t, { archivar: true }); cx.sinTiempo = cx.sinTiempo || {}; cx.sinTiempo[it.t.nombre] = (cx.sinTiempo[it.t.nombre] || 0) + Math.round(it.dur / M); return;
     }
-    if (esHabito(it.t)) { cambiar(cx, it.t, { inicio: cx.dia, fin: cx.dia }); cx.quitados.push(it.t.nombre + " (no entra en el horario, queda pendiente)"); }
+    if (esHabito(it.t)) { if (it.t.sinHora) return; cambiar(cx, it.t, { inicio: cx.dia, fin: cx.dia }); cx.quitados.push(it.t.nombre + " (no entra en el horario, queda pendiente)"); }
     else { cambiar(cx, it.t, { archivar: true }); cx.quitados.push(it.t.nombre); }
   });
 }
@@ -824,25 +826,30 @@ async function penalizarDia(env, fecha) {
   /* lo flexible (estudio, trabajo, comidas, sueño planificado) que quedó pendiente se saca: no se penaliza ni queda colgado */
   for (const t of ts0) if (t.inicio && diaDe(t) === fecha && !t.hecho && t.estado !== "En progreso" && !t.evento && !HABITOS[t.habilidad]) { try { await notion(env, "pages/" + t.id, "PATCH", { archived: true }); t.archivado = true; } catch (e) {} }
   const ts = ts0.filter((t) => !t.archivado);
-  const delDia = ts.filter((t) => t.inicio && diaDe(t) === fecha && !t.evento && !/sin registrar|tiempo muerto/i.test(t.nombre));
+  const delDia = ts.filter((t) => t.inicio && diaDe(t) === fecha && !/sin registrar|tiempo muerto|duplicado|sobrante/i.test(t.nombre));
   let n = 0, pts = 0; const lista = [];
   for (const h of Object.keys(HABITOS)) {
-    const mias = delDia.filter((t) => t.habilidad === h);
+    /* un hábito cuenta como cumplido si hay CUALQUIER bloque hecho de esa habilidad ese día (también los fijos, como el gimnasio) */
+    const mias = delDia.filter((t) => t.habilidad === h || norm(t.nombre) === norm(NOMBRE_HABITO[h]));
     const enCurso = mias.find((t) => !t.hecho && t.estado === "En progreso");
-    if (enCurso) { try { await notion(env, "pages/" + enCurso.id, "PATCH", { properties: propsDe({ estado: "Hecho" }) }); } catch (e) {} continue; }
-    if (mias.some((t) => t.hecho)) continue;
-    const pend = mias.find((t) => !t.pen);
-    const min = (pend && pend.min != null ? pend.min : HABITOS[h]), perdidos = min * 3;
+    if (enCurso) { try { await notion(env, "pages/" + enCurso.id, "PATCH", { properties: propsDe({ estado: "Hecho" }) }); } catch (e) {} enCurso.hecho = true; }
+    if (mias.some((t) => t.hecho)) {
+      /* las copias pendientes sobrantes se van (y si alguna quedó penalizada por error, deja de contar) */
+      for (const t of mias.filter((x) => !x.hecho)) { try { await notion(env, "pages/" + t.id, "PATCH", { archived: true }); } catch (e) {} }
+      continue;
+    }
+    const yaPen = mias.find((t) => t.pen), pend = mias.find((t) => !t.pen);
+    const min = yaPen ? (yaPen.perdidos ? yaPen.perdidos / 3 : yaPen.min || HABITOS[h]) : pend && pend.min ? pend.min : HABITOS[h], perdidos = yaPen && yaPen.perdidos ? yaPen.perdidos : min * 3;
     try {
-      if (pend) await notion(env, "pages/" + pend.id, "PATCH", { properties: { "Penalizado": { checkbox: true }, "Puntos perdidos": { number: perdidos } } });
-      else if (!mias.length) await notion(env, "pages", "POST", { parent: { database_id: DB }, properties: Object.assign(propsDe({ nombre: NOMBRE_HABITO[h], habilidad: h, min: min, inicio: fecha, fin: fecha, estado: "Pendientes", perdidos: perdidos }), { "Penalizado": { checkbox: true } }) });
-      else continue;
-      n++; pts += perdidos; lista.push(NOMBRE_HABITO[h]);
+      if (yaPen) { if (!yaPen.perdidos) await notion(env, "pages/" + yaPen.id, "PATCH", { properties: { "Puntos perdidos": { number: perdidos } } }); }
+      else if (pend) await notion(env, "pages/" + pend.id, "PATCH", { properties: { "Penalizado": { checkbox: true }, "Puntos perdidos": { number: perdidos } } });
+      else await notion(env, "pages", "POST", { parent: { database_id: DB }, properties: Object.assign(propsDe({ nombre: NOMBRE_HABITO[h], habilidad: h, min: min, inicio: fecha, fin: fecha, estado: "Pendientes", perdidos: perdidos }), { "Penalizado": { checkbox: true } }) });
+      for (const t of mias.filter((x) => x !== yaPen && x !== pend && !x.pen)) { try { await notion(env, "pages/" + t.id, "PATCH", { archived: true }); } catch (e) {} }
+      n++; pts += perdidos; lista.push(NOMBRE_HABITO[h] + " (-" + perdidos + " " + h + ")");
     } catch (e) {}
   }
-  const t = delDia.filter((x) => !x.pen && !HABITOS[x.habilidad] && /Estudios|Trabajo/.test(x.habilidad));
-  const plan = t.reduce((a, x) => a + (x.min || 0), 0), hecho = t.filter((x) => x.hecho).reduce((a, x) => a + (x.min || 0), 0);
-  return { n, pts, lista, plan, hecho };
+  const H = await horasPorActividad(env, fecha, fecha);
+  return { n, pts, lista, estudio: H.tot.Estudios || 0, trabajo: H.tot.Trabajo || 0, sueno: H.noches[fecha] || 0 };
 }
 
 /* Cada mañana deja creados los hábitos de hoy y de los 2 días siguientes (los que falten) */
@@ -850,18 +857,14 @@ async function asegurarHabitos(env, desdeFecha, dias) {
   let creados = 0;
   for (let i = 0; i < dias; i++) {
     const d = sumarDias(desdeFecha, i);
-    const ts = (await tareasDesde(env, d, d)).filter((t) => t.inicio && t.inicio.slice(0, 10) === d);
+    const ts = (await tareasDesde(env, d, sumarDias(d, 1))).filter((t) => t.inicio && diaDe(t) === d);
     const ocupado = [];
     ts.forEach((t) => { if (t.inicio.length > 10 && t.fin && t.fin.length > 10) ocupado.push([mm(t.inicio.slice(11, 16)), mm(t.fin.slice(11, 16))]); });
     for (const h of Object.keys(HABITOS)) {
-      if (ts.some((t) => t.habilidad === h)) continue;
-      const dur = HABITOS[h];
-      for (let t = 7 * 60; t + dur <= 23 * 60 + 30; t += 5) {
-        if (ocupado.every((o) => t + dur <= o[0] || t >= o[1])) {
-          await notion(env, "pages", "POST", { parent: { database_id: DB }, properties: propsDe({ nombre: NOMBRE_HABITO[h], habilidad: h, min: dur, inicio: d + "T" + hh(t), fin: d + "T" + hh(t + dur), estado: "Pendientes" }) });
-          ocupado.push([t, t + dur]); creados++; break;
-        }
-      }
+      if (ts.some((t) => t.habilidad === h || (d === fechaAR(new Date()) && false))) continue;
+      /* sin hora: el bot los ubica en el día cuando arma u ordena la agenda */
+      await notion(env, "pages", "POST", { parent: { database_id: DB }, properties: propsDe({ nombre: NOMBRE_HABITO[h], habilidad: h, min: HABITOS[h], inicio: d, fin: d, estado: "Pendientes" }) });
+      creados++;
     }
   }
   return creados;
@@ -920,8 +923,8 @@ export default {
           const r = await penalizarDia(env, fechaLogica(new Date(Date.now() - 10 * 60e3)));
           if (r.omitido) return;
           let m = "⏰ Cierre del día: ";
-          m += r.n ? "hábitos sin cumplir: " + r.lista.join(", ") + " (" + r.pts + " puntos perdidos)." : "cumpliste todos tus hábitos, sin penalización.";
-          if (r.plan) m += "\nEstudio y trabajo: hiciste " + Math.round(r.hecho / 6) / 10 + " h de " + Math.round(r.plan / 6) / 10 + " h planificadas (esto no penaliza).";
+          m += r.n ? "hábitos sin cumplir: " + r.lista.join(", ") + ". Total: " + r.pts + " puntos perdidos." : "cumpliste todos tus hábitos, sin penalización.";
+          m += "\nEstudio: " + hhmm(r.estudio) + " · Trabajo: " + hhmm(r.trabajo) + ".";
           await decir(env, env.ALLOWED_CHAT_ID, m, true);
         } else if (event.cron === "0 9 * * *") {
           await asegurarHabitos(env, fechaAR(new Date()), 1);
