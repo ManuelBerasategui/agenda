@@ -152,5 +152,14 @@ check("ejercicio NO penalizado", !buscar("Ejercicio").some((r) => r.pen));
 check("inversiones aparece en el cierre con sus puntos", /Estudiar Inversiones \(-45 Finanzas\)/.test(cierre));
 check("estudio y trabajo por separado", /Estudio: .*Trabajo: /.test(cierre));
 
+console.log("\n15) 'Arranco informática' no agarra el bloque de Industrias");
+reset();
+await msg(D, "09:00", { planificar: { despertar: "09:00", dormir: "01:00", bloques: [{ nombre: "Estudio Industrias", habilidad: "Estudios", min: 75 }, { nombre: "Estudio Informática", habilidad: "Estudios", min: 75 }], rellenar: false } });
+await msg(D, "11:48", { ahora: { nombre: "Estudio Informática", habilidad: "Estudios", min: 75, en: 0 }, hecho: [{ nombre: "Tiempo muerto", desde: "11:15", hasta: "11:48" }] });
+check("informática en progreso desde 11:48", buscar("Estudio Informática", "En progreso").some((r) => hora(r.i) === "11:48" && hora(r.f) === "13:03"), rows().map((r) => r.n + "[" + r.e + "]" + hora(r.i)).join(", "));
+check("industrias sigue pendiente, más tarde", buscar("Estudio Industrias", "Pendientes").some((r) => hora(r.i) >= "13:03"));
+check("tiempo muerto 11:15–11:48 sin 'Sin registrar'", buscar("Tiempo muerto", "Hecho").length === 1 && !buscar("Sin registrar").length);
+sinSuperposiciones();
+
 console.log("\n" + (fallas ? "❌ " + fallas + " fallas" : "✅ TODO OK"));
 if (fallas) console.log(tabla());

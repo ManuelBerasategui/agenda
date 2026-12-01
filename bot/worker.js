@@ -121,7 +121,7 @@ function habDe(nombre, hab) {
   return "";
 }
 const CATEGORIA = (n) => /social|caf[eé]|amig|primo|familia|novia|salida|juntada/i.test(n) ? "Social" : /tiempo muerto/i.test(n) ? "Tiempo muerto" : /sin registrar/i.test(n) ? "Sin registrar" : /compras|tr[aá]mite|super|mandado/i.test(n) ? "Compras y trámites" : /traslado|colectivo|bondi|viaje/i.test(n) ? "Traslados" : /desayuno|almuerzo|merienda|cena|comida/i.test(n) ? "Comidas" : null;
-const MATERIA = /f[ií]sica|inform[aá]tica|c[aá]lculo|organizaci|ingenier|qu[ií]mica|algebra|álgebra|dibujo/i;
+const MATERIA = /f[ií]sica|inform[aá]tica|c[aá]lculo|organizaci|industria|ingenier|qu[ií]mica|algebra|álgebra|dibujo|an[aá]lisis|estad[ií]stica|econom|contab|ingl[eé]s|program/i;
 const COMIDA = { desayuno: 0, almuerzo: 12 * 60 + 30, merienda: 17 * 60, cena: 20 * 60 + 30 };
 const comidaDe = (n) => { const k = Object.keys(COMIDA).find((c) => norm(n).includes(c)); return k || null; };
 const esHabito = (t) => Object.values(NOMBRE_HABITO).some((n) => norm(n) === norm(t.nombre)) || (t.habilidad && t.habilidad !== "Estudios" && t.habilidad !== "Trabajo" && t.habilidad !== "Sueño" && !!HABITOS[t.habilidad]);
@@ -139,7 +139,7 @@ function parecido(t, nombre, hab) {
   if (!h || t.habilidad !== h) return false;
   const TIPO = /^(consulta|cursada|clase|parcial|examen)/i;
   if (TIPO.test(norm(t.nombre)) !== TIPO.test(b) || (TIPO.test(b) && norm(t.nombre).split(" ")[0] !== b.split(" ")[0])) return false;
-  if (h === "Estudios") { const ma = (t.nombre.match(MATERIA) || [""])[0], mb = (nombre.match(MATERIA) || [""])[0]; if (ma && mb) return norm(ma) === norm(mb); }
+  if (h === "Estudios") { const ma = norm((t.nombre.match(MATERIA) || [""])[0]), mb = norm((nombre.match(MATERIA) || [""])[0]); if (ma || mb) return ma === mb; }
   return true;
 }
 
