@@ -161,5 +161,17 @@ check("industrias sigue pendiente, más tarde", buscar("Estudio Industrias", "Pe
 check("tiempo muerto 11:15–11:48 sin 'Sin registrar'", buscar("Tiempo muerto", "Hecho").length === 1 && !buscar("Sin registrar").length);
 sinSuperposiciones();
 
+console.log("\n16) Tiempo muerto real (ratos entre bloques) + mensaje de cierre con consejos");
+reset();
+await msg(D, "13:00", { hecho: [{ nombre: "Estudio Física", habilidad: "Estudios", desde: "09:00", hasta: "10:00" }, { nombre: "Trabajo Diario", habilidad: "Trabajo", desde: "10:20", hasta: "11:00" }, { nombre: "Estudio Física", habilidad: "Estudios", desde: "11:15", hasta: "12:45" }] });
+await msg(D, "23:00", { hecho: [{ nombre: "Lectura", habilidad: "Lectura", min: 15 }], fin_del_dia: true });
+const fin = sent.join("\n");
+console.log("    " + fin.split("\n").filter((l) => /🌙|Te faltó|muerto/i.test(l)).join(" | "));
+check("cierre dice estudio y trabajo de hoy", /Hoy estudiaste 2 h 30 min y trabajaste 0 h 40 min/.test(fin));
+check("detecta 35 min de tiempo muerto entre bloques", /Tiempo muerto: 0 h 35 min/.test(fin));
+check("lista hábitos que faltaron", /Te faltó: .*Marca Personal/.test(fin));
+const c5 = await cron(D2, "05:00", "0 8 * * *");
+check("el cierre de las 05:00 no repite el consejo", !/Hoy estudiaste/.test(c5), c5);
+
 console.log("\n" + (fallas ? "❌ " + fallas + " fallas" : "✅ TODO OK"));
 if (fallas) console.log(tabla());

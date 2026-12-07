@@ -311,7 +311,7 @@ function procesarFinDia(cx, ahora, dormirHHMM) {
     else { cambiar(cx, t, { archivar: true }); sacados.push(t.nombre); }
   });
   cx.cerrado = true;
-  cx.log.push("🌙 Cierro el día" + (sacados.length ? ". Saqué lo que no vas a hacer: " + Array.from(new Set(sacados)).join(", ") : "") + (sinCumplir.length ? ". Hábitos sin cumplir hoy (penalizan): " + Array.from(new Set(sinCumplir)).join(", ") : ". Cumpliste todos los hábitos") + ".");
+  cx.log.push("🌙 Cierro el día" + (sacados.length ? ". Saqué lo que no vas a hacer: " + Array.from(new Set(sacados)).join(", ") : "") + (sinCumplir.length ? ". Hábitos sin cumplir hoy (penalizan): " + Array.from(new Set(sinCumplir)).join(", ") : "") + ".");
 }
 /* Borrar bloques que no corresponden (duplicados, cosas mal cargadas) */
 function procesarBorrar(cx, items) {
@@ -581,6 +581,7 @@ function prompt(hoy, ahora, tareasHoy, totales, texto, hayAudio, fechaReal, prox
     "SUEÑO: siempre registralo cuando lo cuente, es clave para medir. 'me acosté 22:40 y me levanté 5:45' -> hecho {nombre:'Sueño', habilidad:'Sueño', desde:'22:40', hasta:'05:45', fecha: el día en que se acostó (si se acostó después de medianoche, igual es el día anterior)}. 'me levanté a las 5:45' sin decir cuándo se acostó: preguntalo en respuesta.",
     "ESTADÍSTICAS DE LOS ÚLTIMOS 7 DÍAS (minutos hechos por día y por habilidad o categoría; promedios sobre los días con registro): " + JSON.stringify(stats || {}),
     "FECHA EN PREGUNTAS: si nombra una fecha ('28/11', 'el sábado'), respondé sobre ESA fecha aunque diga 'ayer'. Entre las 00:00 y las 05:00 el día de Manu sigue siendo " + hoy + ": si dice 'ayer' y nombra " + hoy.slice(8) + "/" + hoy.slice(5, 7) + ", es HOY. Siempre decí la fecha sobre la que respondés. Para '¿a qué hora?' usá bloques_hechos_ultimos_3_dias (horas reales). Para totales usá estudio_por_dia_h / trabajo_por_dia_h tal cual, sin recalcular.",
+    "TIEMPO MUERTO: para '¿cuánto tiempo muerto tuve hoy/esta semana?' usá tiempo_muerto_por_dia (ya incluye los ratos sueltos entre bloques) y sin_registrar_por_dia para lo que no contó; respondé por el día que pregunta, no la semana, salvo que pida la semana. Si pide consejos o 'cómo me fue hoy', da números de hoy y una propuesta concreta para mañana en forma de pregunta.",
     "PREGUNTAS DE DATOS ('cuánto estudié esta semana', 'promedio por día', 'cuánto dormí', 'cuánto tiempo social'): respondé SIEMPRE con estos números, pasados a horas y minutos, aclarando cuántos días tienen registro. Nunca digas que no tenés los registros si están acá.",
     "MINUTOS HECHOS HOY POR HABILIDAD: " + JSON.stringify(totales),
     "PRÓXIMOS DÍAS (parciales, consultas, etc.): " + JSON.stringify((proximas || []).filter((t) => t.evento || /parcial|consulta|cursada|examen/i.test(t.nombre)).slice(0, 15).map((t) => ({ n: t.nombre, dia: (t.inicio || "").slice(0, 10), ini: t.inicio && t.inicio.length > 10 ? horaAR(new Date(ms(t.inicio))) : "" }))),
@@ -718,6 +719,7 @@ async function procesar(env, msg) {
       stats.estudio_por_dia_h = {}; Object.keys(stats.minutos_por_dia || {}).forEach((d) => (stats.estudio_por_dia_h[d] = hhmm((stats.minutos_por_dia[d] || {}).Estudios || 0)));
       stats.trabajo_por_dia_h = {}; Object.keys(stats.minutos_por_dia || {}).forEach((d) => (stats.trabajo_por_dia_h[d] = hhmm((stats.minutos_por_dia[d] || {}).Trabajo || 0)));
     } catch (e) {}
+    try { const H2 = await horasPorActividad(env, sumarDias(hoy, -6), hoy); stats.tiempo_muerto_por_dia = {}; stats.sin_registrar_por_dia = {}; H2.dias.forEach((d) => { const p = H2.porDia[d] || {}; stats.tiempo_muerto_por_dia[d] = hhmm((p["Tiempo muerto"] || 0) + (p["Huecos entre bloques"] || 0)) + " (explícito " + hhmm(p["Tiempo muerto"]) + " + huecos entre bloques " + hhmm(p["Huecos entre bloques"]) + ")"; stats.sin_registrar_por_dia[d] = hhmm(p["Sin registrar"]); }); } catch (e) {}
     try { const H = await horasPorActividad(env, sumarDias(hoy, -6), hoy); stats.horas_semana = Object.fromEntries(Object.entries(H.tot).map(([k, v]) => [k, hhmm(v)])); stats.estudio_por_materia = Object.fromEntries(Object.entries(H.materias).map(([k, v]) => [k, hhmm(v)])); stats.sueno_por_noche = Object.fromEntries(Object.entries(H.noches).map(([k, v]) => [k, hhmm(v)])); } catch (e) {}
     const ayerT = (await tareasDesde(env, sumarDias(hoy, -1), hoy)).filter((t) => t.inicio && diaDe(t) === sumarDias(hoy, -1) && !/sin registrar/i.test(t.nombre));
     const mkPrompt = (tx, hayAudio) => prompt(hoy, ahora, vivas(cx).filter((t) => !/sin registrar/i.test(t.nombre) || true), totalesDe(cx.ts), tx, hayAudio, fechaReal, proximas, ayerT, stats);
@@ -803,6 +805,13 @@ async function procesar(env, msg) {
     const ag = agendaTexto(cxFinal, ahoraMs, 8);
     if (ag) out += "\n📋 Lo que sigue:\n" + ag + "\n";
     if (planOtroDia) out += "\n🗓️ " + diaSemana(planOtroDia.dia) + " " + planOtroDia.dia.slice(8) + "/" + planOtroDia.dia.slice(5, 7) + ":\n" + agendaTexto(planOtroDia, 0, 30) + "\n";
+    if (r.fin_del_dia && !cxFinal.planificando) {
+      try {
+        out += "\n\n" + (await consejoDelDia(env, hoy));
+        const marca = vivas(cx).filter((t) => !t.nuevo && !/^nuevo-/.test(t.id) && conHora(t)).sort((a, b) => ms(b.inicio) - ms(a.inicio))[0];
+        if (marca) await notion(env, "pages/" + marca.id, "PATCH", { properties: propsDe({ nota: ((marca.desc || "") + " [resumen enviado]").trim() }) });
+      } catch (e) {}
+    }
     if (cx.sinRegistro.length) out += "\n🕳️ No tengo nada de " + cx.sinRegistro.join(", ") + ". ¿Qué hiciste ahí? (lo dejé como 'Sin registrar')";
     await decir(env, chat, out.trim() || "Listo.");
   } catch (e) {
@@ -883,7 +892,42 @@ async function horasPorActividad(env, desde, hasta) {
     porDia[d] = porDia[d] || {}; porDia[d][k] = (porDia[d][k] || 0) + m;
     if (t.habilidad === "Estudios") { const mt = (t.nombre.match(MATERIA) || [/consulta|cursada|parcial/i.test(t.nombre) ? "Facultad" : "Otro"])[0]; const base = { fisica: "Física", informatica: "Informática", calculo: "Cálculo", organizaci: "Organizaciones", quimica: "Química", algebra: "Álgebra" }; const n = base[norm(mt)] || (mt.charAt(0).toUpperCase() + mt.slice(1).toLowerCase()); materias[n] = (materias[n] || 0) + m; }
   });
-  return { tot, materias, porDia, noches, siestas, dias: Object.keys(porDia).sort() };
+  /* tiempo muerto implícito: los ratos sin nada entre bloques (3 a 30 min), desde el primer bloque del día hasta el último */
+  const huecos = {};
+  Object.keys(porDia).forEach((d) => {
+    const iv = ts.filter((t) => diaDe(t) === d && conHora(t) && !(t.habilidad === "Sueño" && (t.min || 0) >= 180)).map((t) => [ms(t.inicio), Math.min(ms(t.fin), Date.now())]).filter((x) => x[1] > x[0]).sort((a, b) => a[0] - b[0]);
+    let cur = iv.length ? iv[0][1] : 0, h = 0;
+    iv.slice(1).forEach(([a, b]) => { const g = (a - cur) / 60e3; if (g >= 3 && g <= 30) h += g; cur = Math.max(cur, b); });
+    if (h) { huecos[d] = Math.round(h); porDia[d]["Huecos entre bloques"] = Math.round(h); tot["Huecos entre bloques"] = (tot["Huecos entre bloques"] || 0) + Math.round(h); }
+  });
+  return { tot, materias, porDia, noches, siestas, huecos, dias: Object.keys(porDia).sort() };
+}
+
+/* Mensaje de cierre con consejos: números exactos por código, tono y propuesta por la IA */
+async function consejoDelDia(env, dia) {
+  const H = await horasPorActividad(env, sumarDias(dia, -6), dia);
+  const hoy = H.porDia[dia] || {};
+  const ts = (await tareasDesde(env, sumarDias(dia, -6), sumarDias(dia, 1))).filter((t) => t.inicio && diaDe(t) >= sumarDias(dia, -6) && diaDe(t) <= dia);
+  const habitos = Object.keys(HABITOS).map((h) => {
+    const hechoHoy = ts.some((t) => t.hecho && t.habilidad === h && diaDe(t) === dia);
+    let racha = 0; for (let i = 0; i < 7; i++) { const d = sumarDias(dia, -i); if (ts.some((t) => t.hecho && t.habilidad === h && diaDe(t) === d)) break; racha++; }
+    return { habito: NOMBRE_HABITO[h], hecho_hoy: hechoHoy, dias_seguidos_sin_hacer: racha };
+  });
+  const prev = H.dias.filter((d) => d < dia), prom = (k) => prev.length ? Math.round(prev.reduce((a, d) => a + ((H.porDia[d] || {})[k] || 0), 0) / prev.length) : null;
+  const muerto = (hoy["Tiempo muerto"] || 0) + (hoy["Huecos entre bloques"] || 0);
+  const datos = {
+    dia, estudio_hoy: hhmm(hoy.Estudios), trabajo_hoy: hhmm(hoy.Trabajo), promedio_estudio_dias_anteriores: prom("Estudios") == null ? null : hhmm(prom("Estudios")), promedio_trabajo_dias_anteriores: prom("Trabajo") == null ? null : hhmm(prom("Trabajo")),
+    tiempo_muerto_hoy: hhmm(muerto), de_eso_huecos_chicos_entre_bloques: hhmm(hoy["Huecos entre bloques"]), sin_registrar_hoy: hhmm(hoy["Sin registrar"]), social_hoy: hhmm(hoy.Social),
+    habitos, sueno_anoche: H.noches[sumarDias(dia, -1)] ? hhmm(H.noches[sumarDias(dia, -1)]) : "sin registrar"
+  };
+  let base = "🌙 Hoy estudiaste " + datos.estudio_hoy + " y trabajaste " + datos.trabajo_hoy + ". Tiempo muerto: " + datos.tiempo_muerto_hoy + ".";
+  const falt = habitos.filter((x) => !x.hecho_hoy).map((x) => x.habito + (x.dias_seguidos_sin_hacer > 1 ? " (" + x.dias_seguidos_sin_hacer + " días sin hacerlo)" : ""));
+  base += falt.length ? "\nTe faltó: " + falt.join(", ") + "." : "\nCumpliste todos los hábitos 💪";
+  try {
+    const r = await gemini(env, [{ text: "Sos el coach de Manu (rioplatense, cercano, directo, honesto, sin markdown ni listas). Con ESTOS datos exactos (no inventes números ni los cambies), escribí 2 a 4 líneas naturales: una lectura honesta del día comparando con sus promedios (si estudió o trabajó menos o más), algo concreto sobre el tiempo muerto si fue alto, y cerrá con UNA o DOS propuestas para mañana en forma de pregunta, eligiendo lo más importante: por ejemplo '¿Te parece si mañana apuntamos a trabajar 2 h?', o '¿Y si mañana priorizamos Marca Personal, que hace 4 días que no la hacés?'. Si hay parcial cerca, priorizá estudio. No repitas la primera línea de números. Datos: " + JSON.stringify(datos) + '\nRespondé JSON: {"respuesta":""}' }]);
+    if (r && r.respuesta) base += "\n\n" + r.respuesta;
+  } catch (e) {}
+  return base;
 }
 async function resumenSemanal(env) {
   const hoy = fechaLogica(new Date(Date.now() - 2 * 3600e3)), desde = sumarDias(hoy, -6);
@@ -891,7 +935,7 @@ async function resumenSemanal(env) {
   const ts = await tareasDesde(env, desde, sumarDias(hoy, 1));
   const pen = ts.filter((t) => t.pen && diaDe(t) >= desde && diaDe(t) <= hoy);
   const totP = pen.reduce((a, t) => a + (t.perdidos || 0), 0);
-  const orden = ["Estudios", "Trabajo", "Lectura", "Espiritual", "Finanzas", "Marca Personal", "Ejercicio", "Social", "Comidas", "Traslados", "Compras y trámites", "Tiempo muerto", "Sin registrar", "Otros"];
+  const orden = ["Estudios", "Trabajo", "Lectura", "Espiritual", "Finanzas", "Marca Personal", "Ejercicio", "Social", "Comidas", "Traslados", "Compras y trámites", "Tiempo muerto", "Huecos entre bloques", "Sin registrar", "Otros"];
   const nombre = { Espiritual: "Meditar", Finanzas: "Inversiones" };
   const n = H.dias.length || 1;
   let txt = "📊 Semana " + desde.slice(8) + "/" + desde.slice(5, 7) + " al " + hoy.slice(8) + "/" + hoy.slice(5, 7) + " (" + H.dias.length + " días con registro)\n\n⏱️ Horas por actividad (total · promedio por día):\n";
@@ -925,6 +969,9 @@ export default {
           let m = "⏰ Cierre del día: ";
           m += r.n ? "hábitos sin cumplir: " + r.lista.join(", ") + ". Total: " + r.pts + " puntos perdidos." : "cumpliste todos tus hábitos, sin penalización.";
           m += "\nEstudio: " + hhmm(r.estudio) + " · Trabajo: " + hhmm(r.trabajo) + ".";
+          const dia = fechaLogica(new Date(Date.now() - 10 * 60e3));
+          const yaEnviado = (await tareasDesde(env, dia, sumarDias(dia, 1))).some((t) => /resumen enviado/.test(t.desc || ""));
+          if (!yaEnviado) { try { m += "\n\n" + (await consejoDelDia(env, dia)); } catch (e) {} }
           await decir(env, env.ALLOWED_CHAT_ID, m, true);
         } else if (event.cron === "0 9 * * *") {
           await asegurarHabitos(env, fechaAR(new Date()), 1);
