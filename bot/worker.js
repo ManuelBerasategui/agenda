@@ -60,7 +60,7 @@ function leerTarea(p) {
     perdidos: pr["Puntos perdidos"] ? pr["Puntos perdidos"].number : null
   };
 }
-async function tareasDesde(env, desde, hasta) {
+async function tareasDesde(env, desde, hasta, conRec) {
   let out = [], cursor;
   do {
     const j = await notion(env, "databases/" + DB + "/query", "POST", {
@@ -70,7 +70,7 @@ async function tareasDesde(env, desde, hasta) {
     });
     out = out.concat(j.results.map(leerTarea)); cursor = j.has_more ? j.next_cursor : null;
   } while (cursor && out.length < 400);
-  return out;
+  return conRec ? out : out.filter((t) => !/^\[recordatorio\]/.test(t.desc || ""));
 }
 const aISO = (ms) => new Date(ms - 3 * 3600e3).toISOString().slice(0, 16) + ":00" + TZ;
 function fechaNotion(s) { return /^\d{4}-\d{2}-\d{2}$/.test(s) ? s : s.length === 16 ? s + ":00" + TZ : s; }
@@ -600,6 +600,7 @@ function prompt(hoy, ahora, tareasHoy, totales, texto, hayAudio, fechaReal, prox
     "- Si dice que va a hacer algo que interrumpe lo que está 'En progreso' (ej. 'ahora voy a cenar'), poné eso en 'ahora' y, si lo que estaba en progreso lo terminó o lo cortó, ponelo en hecho sin min (el sistema mide desde que arrancó). 'Después sigo estudiando' -> despues: [{nombre:'Estudio <Materia de lo que venía estudiando>'}].",
     "- fin_del_dia: true si dice que después de lo que hace ahora se va a dormir, que corta por hoy o que no hace nada más ('hago esto y me voy a dormir', 'hasta acá por hoy'). dormir: 'HH:MM' si dice a qué hora se acuesta. El sistema saca lo pendiente y deja los hábitos no hechos para penalizar. Si cuenta que ya comió algo (merienda, cena) ponelo en hecho.",
     "- borrar: bloques que pide sacar porque no corresponden (duplicados, mal cargados, 'las compras no eran trabajo'): [{nombre (como figura en la agenda), fecha si no es hoy, hora 'HH:MM' de inicio aprox., min}]. Si algo estaba mal categorizado, borralo y cargalo bien en hecho (ej. compras -> borrar el 'Trabajo Diario' de esa hora y hecho {nombre:'Compras', desde, hasta}).",
+    "- recordatorios: SOLO si pide que le avises/recuerdes algo en un día y hora ('haceme acordar', 'mandame un mensaje a las 15hs', 'avisame'): [{fecha:'AAAA-MM-DD' (por defecto hoy), hora:'HH:MM' a la que quiere el mensaje, titulo: 2-4 palabras, mensaje: el texto EXACTO que se le va a mandar en ese momento}]. El mensaje lo escribís vos, personalizado, en rioplatense, como si le escribieras en ese momento, con lo concreto que pidió (ej. 'Manu, hoy a las 18 tenés la consulta de Organizaciones. Acordate de preguntarle al profe por tu condición de regularidad.'). Solo ese texto: sin listas ni agenda. Si además agenda un evento (clase, consulta), ese va en fijos con su fecha, aparte del recordatorio.",
     "- estado: correcciones explícitas que pide ('volvelo a pendientes', 'eso no lo terminé'): [{id, estado:'Pendientes'|'En progreso'|'Hecho'}] con ids de la agenda.",
     "- respuesta: texto corto (1-3 líneas), rioplatense, sin markdown. NO listes horarios (el sistema agrega la agenda). Si pregunta algo (cuánto estudió, qué le queda, dónde era algo), respondé con los datos de arriba; si no está en los datos, decí que no lo tenés.",
     "EJEMPLOS:",
@@ -609,8 +610,9 @@ function prompt(hoy, ahora, tareasHoy, totales, texto, hayAudio, fechaReal, prox
     "'terminé la consulta de física, fueron 90 minutos; vuelvo a casa, media hora, y después media hora de negocio y estudio informática' -> {\"hecho\":[{\"nombre\":\"Consulta Física\",\"habilidad\":\"Estudios\",\"min\":90}],\"ahora\":{\"nombre\":\"Traslado a casa\",\"min\":30,\"en\":0},\"despues\":[{\"nombre\":\"Trabajo Diario\",\"habilidad\":\"Trabajo\",\"min\":30},{\"nombre\":\"Estudio Informática\",\"habilidad\":\"Estudios\"}]}",
     "'ahora almuerzo, a las 15:20 salgo para la facu, consulta de física a las 16, vuelvo y estudio informática full. No voy al gimnasio' -> {\"ahora\":{\"nombre\":\"Almuerzo\",\"min\":30,\"en\":0},\"fijos\":[{\"nombre\":\"Traslado a la facultad\",\"desde\":\"15:20\",\"hasta\":\"16:00\"},{\"nombre\":\"Consulta Física\",\"habilidad\":\"Estudios\",\"desde\":\"16:00\",\"hasta\":\"17:30\"},{\"nombre\":\"Traslado a casa\",\"desde\":\"17:30\",\"min\":40}],\"despues\":[{\"nombre\":\"Estudio Informática\",\"habilidad\":\"Estudios\"}],\"no_hace\":[\"Ejercicio\"]}",
     "Corrección larga con horas (lo que dice reemplaza lo que había): 'no, el trabajo de 6 a 6:30 no existió; física terminó 5:45, es el módulo de 4 a 5:45; de 5:45 a 7 social con mi primo; de 7 a 8:30 pádel; la cena borrala; 8:30 a 9 me bañé; 9 a 10:45 cené y preparé la compu; marca personal no la hice; recién 10 min de trabajo; ahora un módulo de física' -> {\"borrar\":[{\"nombre\":\"Trabajo Diario\",\"hora\":\"18:00\"},{\"nombre\":\"Cena\",\"hora\":\"19:00\"},{\"nombre\":\"Marca Personal\",\"hora\":\"20:30\"}],\"hecho\":[{\"nombre\":\"Estudio Física\",\"habilidad\":\"Estudios\",\"desde\":\"16:00\",\"hasta\":\"17:45\"},{\"nombre\":\"Social: con mi primo\",\"desde\":\"17:45\",\"hasta\":\"19:00\"},{\"nombre\":\"Social: pádel con mi primo\",\"desde\":\"19:00\",\"hasta\":\"20:30\"},{\"nombre\":\"Ducha\",\"desde\":\"20:30\",\"hasta\":\"21:00\"},{\"nombre\":\"Cena\",\"desde\":\"21:00\",\"hasta\":\"22:45\",\"detalle\":\"cené y preparé la compu\"},{\"nombre\":\"Trabajo Diario\",\"habilidad\":\"Trabajo\",\"min\":10}],\"ahora\":{\"nombre\":\"Estudio Física\",\"habilidad\":\"Estudios\",\"min\":75,\"en\":0}}. Usá SIEMPRE horas de 24 h para la tarde/noche ('6' de la tarde = 18:00).",
+    "'agendame el jueves 10/12 18hs consulta de organizaciones y haceme acordar ese día a las 15hs de preguntarle al profe por mi regularidad' -> {\"fijos\":[{\"nombre\":\"Consulta Organizaciones\",\"habilidad\":\"Estudios\",\"fecha\":\"2026-12-10\",\"desde\":\"18:00\",\"min\":90}],\"recordatorios\":[{\"fecha\":\"2026-12-10\",\"hora\":\"15:00\",\"titulo\":\"Regularidad Organizaciones\",\"mensaje\":\"Manu, hoy a las 18 tenés la consulta de Organizaciones. Acordate de preguntarle al profe por tu condición de regularidad.\"}],\"respuesta\":\"Agendado.\"}",
     "'dormí la siesta, media hora' -> {\"hecho\":[{\"nombre\":\"Siesta\",\"habilidad\":\"Sueño\",\"min\":30}]}",
-    "FORMATO: {\"transcripcion\":\"\",\"hecho\":[],\"ahora\":null,\"despues\":[],\"fijos\":[],\"no_hace\":[],\"planificar\":null,\"corregir\":[],\"borrar\":[],\"fin_del_dia\":false,\"dormir\":null,\"estado\":[],\"respuesta\":\"\"}"
+    "FORMATO: {\"transcripcion\":\"\",\"hecho\":[],\"ahora\":null,\"despues\":[],\"fijos\":[],\"no_hace\":[],\"planificar\":null,\"corregir\":[],\"borrar\":[],\"fin_del_dia\":false,\"dormir\":null,\"estado\":[],\"recordatorios\":[],\"respuesta\":\"\"}"
   ].join("\n");
 }
 
@@ -696,6 +698,32 @@ async function conCloudflareAI(env, mkPrompt, texto, audioB64) {
   r.respuesta = (r.respuesta || "Listo.") + " (usé el plan B porque Google estaba saturado)";
   return r;
 }
+/* ---------- Recordatorios: un mensaje único, en el día y la hora que pide ---------- */
+async function crearRecordatorios(env, items, hoy, ahoraMs) {
+  const out = [];
+  for (const it of items || []) {
+    if (!it || !it.mensaje || !/^\d{1,2}(:\d{2})?$/.test(String(it.hora || ""))) continue;
+    const fecha = /^\d{4}-\d{2}-\d{2}$/.test(it.fecha || "") ? it.fecha : hoy;
+    const hs = String(it.hora).includes(":") ? String(it.hora) : it.hora + ":00";
+    const s = Date.parse(fecha + "T" + pad(+hs.split(":")[0]) + ":" + hs.split(":")[1] + ":00" + TZ);
+    const cuando = diaSemana(fecha) + " " + fecha.slice(8) + "/" + fecha.slice(5, 7) + " a las " + hm(s);
+    if (isNaN(s) || s <= ahoraMs) { out.push("⚠️ El recordatorio del " + cuando + " ya quedó en el pasado, no lo agendé."); continue; }
+    const nota = "[recordatorio] " + String(it.mensaje).trim();
+    const ya = (await tareasDesde(env, fecha, fecha, true)).some((t) => /^\[recordatorio\]/.test(t.desc || "") && t.inicio && ms(t.inicio) === s && t.desc === nota);
+    if (!ya) await notion(env, "pages", "POST", { parent: { database_id: DB }, properties: propsDe({ nombre: "🔔 " + (it.titulo || "Recordatorio"), habilidad: "", inicio: aISO(s), fin: aISO(s + 5 * M), min: 5, estado: "Pendientes", evento: true, nota }) });
+    out.push("🔔 Listo: el " + cuando + " te mando el mensaje.");
+  }
+  return out;
+}
+async function enviarRecordatorios(env) {
+  const ahora = Date.now(), f = fechaAR(new Date(ahora));
+  const ts = await tareasDesde(env, sumarDias(f, -1), sumarDias(f, 1), true);
+  for (const t of ts.filter((x) => /^\[recordatorio\]/.test(x.desc || "") && x.inicio && x.inicio.length > 10 && ms(x.inicio) <= ahora && ahora - ms(x.inicio) < 36 * 3600e3).sort((a, b) => ms(a.inicio) - ms(b.inicio))) {
+    const r = await decir(env, env.ALLOWED_CHAT_ID, "🔔 " + t.desc.replace(/^\[recordatorio\]\s*/, ""), false);
+    if (r && r.ok) await notion(env, "pages/" + t.id, "PATCH", { archived: true });
+  }
+}
+
 async function procesar(env, msg) {
   const chat = msg.chat.id;
   if (!env.ALLOWED_CHAT_ID) { await decir(env, chat, "Tu ID de Telegram es " + chat + ". Cargalo en Cloudflare como ALLOWED_CHAT_ID y volvé a escribirme."); return; }
@@ -799,11 +827,14 @@ async function procesar(env, msg) {
       if (r.planificar && r.planificar.fecha) planOtroDia = await planificarDia(env, r.planificar, hoy, ahoraMs);
     }
 
+    const recs = await crearRecordatorios(env, r.recordatorios, hoy, ahoraMs);
+    const soloAgenda = !((r.hecho || []).length || r.ahora || (r.despues || []).length || (r.no_hace || []).length || (r.corregir || []).length || (r.borrar || []).length || (r.estado || []).length || r.planificar || r.fin_del_dia) && (r.fijos || []).every((x) => x && x.fecha && x.fecha !== hoy) && ((r.fijos || []).length || recs.length);
     if (cxFinal.log.length) out += "\n" + cxFinal.log.join("\n") + "\n";
+    if (recs.length) out += "\n" + recs.join("\n") + "\n";
     if (cxFinal.sinTiempo) out += "\n⏳ No entra hoy (queda para mañana): " + Object.keys(cxFinal.sinTiempo).map((k) => k + " " + cxFinal.sinTiempo[k] + " min").join(", ") + "\n";
     if (cxFinal.quitados.length) out += "\n⚠️ No entra hoy: " + cxFinal.quitados.join(", ") + "\n";
     const ag = agendaTexto(cxFinal, ahoraMs, 8);
-    if (ag) out += "\n📋 Lo que sigue:\n" + ag + "\n";
+    if (ag && !soloAgenda) out += "\n📋 Lo que sigue:\n" + ag + "\n";
     if (planOtroDia) out += "\n🗓️ " + diaSemana(planOtroDia.dia) + " " + planOtroDia.dia.slice(8) + "/" + planOtroDia.dia.slice(5, 7) + ":\n" + agendaTexto(planOtroDia, 0, 30) + "\n";
     if (r.fin_del_dia && !cxFinal.planificando) {
       try {
@@ -977,6 +1008,8 @@ export default {
           await asegurarHabitos(env, fechaAR(new Date()), 1);
         } else if (event.cron === "0 1 * * 1") {
           await decir(env, env.ALLOWED_CHAT_ID, await resumenSemanal(env));
+        } else {
+          await enviarRecordatorios(env);
         }
       } catch (e) { await decir(env, env.ALLOWED_CHAT_ID, "No pude hacer el cierre automático: " + e.message); }
     })());

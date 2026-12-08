@@ -173,5 +173,23 @@ check("lista hábitos que faltaron", /Te faltó: .*Marca Personal/.test(fin));
 const c5 = await cron(D2, "05:00", "0 8 * * *");
 check("el cierre de las 05:00 no repite el consejo", !/Hoy estudiaste/.test(c5), c5);
 
+console.log("\n17) Recordatorio único: agenda la clase, programa el mensaje y lo manda a la hora, sin lista");
+reset();
+const MSG = "Manu, hoy a las 18 tenés la consulta de Organizaciones. Acordate de preguntarle al profe por tu condición de regularidad.";
+await msg("2026-12-08", "20:27", { fijos: [{ nombre: "Consulta Organizaciones", habilidad: "Estudios", fecha: "2026-12-10", desde: "18:00", min: 90 }], recordatorios: [{ fecha: "2026-12-10", hora: "15:00", titulo: "Regularidad Organizaciones", mensaje: MSG }], respuesta: "Agendado." });
+const conf = sent.join("\n");
+check("confirma el recordatorio", /el jueves 10\/12 a las 15:00 te mando el mensaje/.test(conf), conf);
+check("la confirmación no trae 'Lo que sigue'", !/Lo que sigue/.test(conf), conf);
+check("la consulta quedó el jueves 18:00", buscar("Consulta Organizaciones").some((r) => hora(r.i) === "18:00" && r.i.slice(0, 10) === "2026-12-10"));
+await msg("2026-12-08", "20:28", { fijos: [{ nombre: "Consulta Organizaciones", habilidad: "Estudios", fecha: "2026-12-10", desde: "18:00", min: 90 }], recordatorios: [{ fecha: "2026-12-10", hora: "15:00", titulo: "Regularidad Organizaciones", mensaje: MSG }], respuesta: "Agendado." });
+check("repetir el mensaje no duplica el recordatorio", rows().filter((r) => /Regularidad/.test(r.n)).length === 1);
+check("el recordatorio no cuenta como tarea del día", (await cron("2026-12-09", "15:00", "*/5 * * * *")) === "");
+const r15 = await cron("2026-12-10", "15:00", "*/5 * * * *");
+check("a las 15:00 manda solo el mensaje personalizado", r15 === "🔔 " + MSG, r15);
+check("sin 'Lo que sigue' ni lista en el recordatorio", !/Lo que sigue|\d\d:\d\d–/.test(r15));
+check("no lo manda dos veces", (await cron("2026-12-10", "15:05", "*/5 * * * *")) === "");
+await msg("2026-12-10", "16:00", { recordatorios: [{ fecha: "2026-12-10", hora: "10:00", mensaje: "viejo" }], respuesta: "Ok." });
+check("un recordatorio en el pasado se avisa y no se agenda", /ya quedó en el pasado/.test(sent.join("\n")) && !rows().some((r) => /Recordatorio/.test(r.n)));
+
 console.log("\n" + (fallas ? "❌ " + fallas + " fallas" : "✅ TODO OK"));
 if (fallas) console.log(tabla());
