@@ -110,7 +110,7 @@ const SIN_HAB = /desayuno|almuerzo|merienda|cena|comida|traslado|colectivo|bondi
 const REGLAS_HAB = [
   [/sue[ñn]o|siesta|dorm/i, "Sueño"], [/medit/i, "Espiritual"], [/inversi|finanz/i, "Finanzas"],
   [/marca personal|linkedin/i, "Marca Personal"], [/lectura|leer|le[ií]|libro/i, "Lectura"],
-  [/ejercicio|gimnasio|gym|correr|bici|entren/i, "Ejercicio"],
+  [/ejercicio|gimnasio|gym|correr|bici|entren|p[aá]del|f[uú]tbol|tenis|nataci|deporte/i, "Ejercicio"],
   [/whatsapp|consultas\b|historias|video|cliente|carrusel|agencia|venta|contenido|seguimiento|negocio|trabaj/i, "Trabajo"],
   [/estudi|m[oó]dulo|cursada|clase|consulta|parcial|f[ií]sica|inform[aá]tica|c[aá]lculo|facultad|repaso/i, "Estudios"]
 ];
@@ -124,7 +124,21 @@ const CATEGORIA = (n) => /social|caf[eé]|amig|primo|familia|novia|salida|juntad
 const MATERIA = /f[ií]sica|inform[aá]tica|c[aá]lculo|organizaci|industria|ingenier|qu[ií]mica|algebra|álgebra|dibujo|an[aá]lisis|estad[ií]stica|econom|contab|ingl[eé]s|program/i;
 const COMIDA = { desayuno: 0, almuerzo: 12 * 60 + 30, merienda: 17 * 60, cena: 20 * 60 + 30 };
 const comidaDe = (n) => { const k = Object.keys(COMIDA).find((c) => norm(n).includes(c)); return k || null; };
-const esHabito = (t) => Object.values(NOMBRE_HABITO).some((n) => norm(n) === norm(t.nombre)) || (t.habilidad && t.habilidad !== "Estudios" && t.habilidad !== "Trabajo" && t.habilidad !== "Sueño" && !!HABITOS[t.habilidad]);
+/* Deportes/actividades con hora (pádel, fútbol, bici): suman como ejercicio pero no son el hábito "Ejercicio" (gimnasio) */
+const DEPORTE = /p[aá]del|f[uú]tbol|tenis|nataci|bici|correr|running|v[oó]ley|b[aá]squet|partido/i;
+/* Un hábito es el bloque diario (Meditar, Lectura, ...), nunca un evento con hora como "NU Bank Investor Day" o un partido */
+const esHabito = (t) => !t.evento && (Object.values(NOMBRE_HABITO).some((n) => norm(n) === norm(t.nombre)) || (!!HABITOS[t.habilidad] && !DEPORTE.test(t.nombre)));
+/* Restricciones guardadas en la descripción: [antes 12:00], [después Pádel] */
+const TAGRE = /\[(antes|despu[eé]s) ([^\]]+)\]/gi;
+function tags(t) { const o = {}; String(t.desc || "").replace(TAGRE, (m, k, v) => { o[/antes/i.test(k) ? "antes" : "despues"] = v.trim(); return m; }); return o; }
+const normRef = (v) => { const m = String(v || "").trim().match(/^(\d{1,2})(?:[:.h](\d{2}))?(?:\s*hs?)?$/i); return m ? pad(+m[1]) + ":" + (m[2] || "00") : String(v || "").trim(); };
+function conTags(desc, antes, despues) {
+  const o = tags({ desc }); let d = String(desc || "").replace(TAGRE, "").replace(/\s+/g, " ").trim();
+  const a = antes ? normRef(antes) : o.antes, b = despues ? normRef(despues) : o.despues;
+  if (a) d += " [antes " + a + "]"; if (b) d += " [después " + b + "]";
+  return d.trim();
+}
+const pausaDe = (dur) => (dur >= 60 * M ? 10 * M : 5 * M);
 const FIJO_NOMBRE = /^(cursada|clase|consulta|parcial|examen|turno|reuni[oó]n|traslado|sue[ñn]o|colectivo|viaje|m[eé]dico|dentista)/i;
 const durDefecto = (nombre, hab) => comidaDe(nombre) ? (comidaDe(nombre) === "merienda" ? 20 : comidaDe(nombre) === "desayuno" ? 30 : 40) : hab === "Estudios" ? 50 : hab === "Trabajo" ? 30 : HABITOS[hab] || 30;
 const duracion = (t) => t.min || (conHora(t) ? Math.round((ms(t.fin) - ms(t.inicio)) / M) : 30);
@@ -137,8 +151,11 @@ function parecido(t, nombre, hab) {
   if (ca || cb) return ca === cb;
   const h = habDe(nombre, hab);
   if (!h || t.habilidad !== h) return false;
+  /* algo fijo (llamada, reunión, evento) solo es "lo mismo" si se nombra igual */
+  if ((t.evento || FIJO_NOMBRE.test(t.nombre)) && !(a.includes(b) || b.includes(a)) && !(HABITOS[h] && !DEPORTE.test(t.nombre) && !DEPORTE.test(nombre))) return false;
   const TIPO = /^(consulta|cursada|clase|parcial|examen)/i;
   if (TIPO.test(norm(t.nombre)) !== TIPO.test(b) || (TIPO.test(b) && norm(t.nombre).split(" ")[0] !== b.split(" ")[0])) return false;
+  if (h === "Ejercicio") { const da = (t.nombre.match(DEPORTE) || [""])[0], db = (nombre.match(DEPORTE) || [""])[0]; if (norm(da) !== norm(db)) return false; }
   if (h === "Estudios") { const ma = norm((t.nombre.match(MATERIA) || [""])[0]), mb = norm((nombre.match(MATERIA) || [""])[0]); if (ma || mb) return ma === mb; }
   return true;
 }
@@ -182,7 +199,10 @@ const vivas = (cx) => cx.ts.filter((t) => !t.archivado);
 
 /* Registra algo que YA hizo, con horas reales. Reusa el bloque planificado de lo mismo y saca lo que quedó cubierto. */
 async function registrar(cx, it, s, e) {
-  const nombre = it.nombre, hab = habDe(nombre, it.habilidad), min = Math.max(1, Math.round((e - s) / M));
+  const nombre = it.nombre, hab0 = habDe(nombre, it.habilidad);
+  /* "terminé X" justo después de que empezó algo fijo (la llamada, el traslado): X terminó cuando empezó lo fijo */
+  if (!it.hasta) { const f = vivas(cx).filter((t) => !t.hecho && t.estado !== "En progreso" && conHora(t) && (t.evento || cx.anclados.has(t.id) || FIJO_NOMBRE.test(t.nombre)) && !parecido(t, nombre, hab0) && !/sue[ñn]o/i.test(t.nombre) && ms(t.inicio) > s && ms(t.inicio) < e && e - ms(t.inicio) <= 10 * M)[0]; if (f) e = ms(f.inicio); }
+  const hab = hab0, min = Math.max(1, Math.round((e - s) / M));
   const solapa = (t) => { if (!conHora(t)) return 0; const a = ms(t.inicio), b = ms(t.fin), o = Math.max(0, Math.min(b, e) - Math.max(a, s)); return Math.max(o / Math.max(M, b - a), o / Math.max(M, e - s)); };
   const cerca = (t) => Math.abs((conHora(t) ? ms(t.inicio) : s) - s);
   const cand = vivas(cx).filter((t) => !t.usado && parecido(t, nombre, hab) && (t.estado === "En progreso" || (!t.hecho && (!conHora(t) || ms(t.inicio) < Date.now() + 3 * 3600e3)) || (t.hecho && solapa(t) >= 0.5)))
@@ -199,6 +219,8 @@ async function registrar(cx, it, s, e) {
     const a0 = ms(o.inicio), b0 = ms(o.fin);
     if (!(a0 < e && b0 > s)) return;
     if (/sue[ñn]o/i.test(o.nombre) && duracion(o) >= 180 && !/sue[ñn]o/i.test(nombre)) return;
+    if (!o.hecho && o.estado !== "En progreso" && /traslado|colectivo|viaje/i.test(o.nombre) && a0 >= s && b0 - e >= 10 * M) { cambiar(cx, o, { inicio: aISO(e), min: Math.round((b0 - e) / M) }); cx.log.push("🚌 " + o.nombre + " arranca " + hm(e)); return; }
+    if (!o.hecho && o.estado !== "En progreso" && (o.evento || cx.anclados.has(o.id)) && !parecido(o, nombre, hab)) { cx.log.push("⚠️ Ojo: se pisa con " + o.nombre + " " + hm(a0) + "–" + hm(b0) + " (¿lo hiciste? contame)"); return; }
     if (!o.hecho && o.estado !== "En progreso") { if (parecido(o, nombre, hab) && solapa(o) >= 0.5) cambiar(cx, o, { archivar: true }); return; }
     /* algo ya registrado que se pisa con lo que acaba de contar: lo nuevo manda */
     if (a0 >= s && b0 <= e) { cambiar(cx, o, { archivar: true }); cx.log.push("🧹 Saqué " + o.nombre + " " + hm(a0) + "–" + hm(b0) + " (quedaba tapado)"); }
@@ -211,8 +233,21 @@ async function registrar(cx, it, s, e) {
 }
 
 /* Lista de 'hecho' en orden cronológico -> horas reales (encadena hacia atrás desde 'hasta' o desde ahora) */
+/* Algo de otro día contado sin horas ("ayer anduve 3 horas en bici"): se registra en ESE día, sin inventar horarios */
+async function registrarSinHora(cx, it) {
+  const hab = habDe(it.nombre, it.habilidad), min = it.min > 0 ? Math.round(it.min) : durDefecto(it.nombre, hab);
+  const t0 = vivas(cx).filter((t) => !t.hecho && !t.usado && (parecido(t, it.nombre, hab) || (HABITOS[hab] && esHabito(t) && t.habilidad === hab))).sort((a, b) => (b.pen ? 1 : 0) - (a.pen ? 1 : 0))[0];
+  const a = { estado: "Hecho", min, inicio: cx.dia, fin: cx.dia };
+  if (it.detalle) a.nota = it.detalle;
+  if (t0 && t0.pen) { a.penalizado = false; a.perdidos = 0; t0.pen = false; }
+  let t = t0;
+  if (t) cambiar(cx, t, a); else t = await crear(cx, Object.assign({ nombre: it.nombre, habilidad: hab }, a));
+  t.usado = true;
+  cx.log.push("✅ " + t.nombre + " " + min + " min" + (it.detalle ? " (" + it.detalle + ")" : "") + (a.penalizado === false ? ", le saqué la penalización" : ""));
+}
+
 async function procesarHecho(cx, items, ahora) {
-  const L = (items || []).filter((x) => x && x.nombre);
+  let L = (items || []).filter((x) => x && x.nombre);
   if (!L.length) return;
   /* "desayuné hasta 6:30, después informática 20 min": lo que tiene minutos y viene justo después de algo con hora de fin, arranca ahí */
   for (let i = 1; i < L.length; i++) {
@@ -220,6 +255,11 @@ async function procesarHecho(cx, items, ahora) {
     if (!it.desde && !it.hasta && it.min > 0 && pr.hasta && !(i + 1 < L.length && L[i + 1].desde && enHora(cx.dia, L[i + 1].desde) - enHora(cx.dia, pr.hasta) < it.min * M)) {
       const a = enHora(cx.dia, pr.hasta); it.desde = pr.hasta; it.hasta = hm(a + it.min * M);
     }
+  }
+  if (cx.otroDia) {
+    for (const it of L.filter((x) => !x.desde && !x.hasta)) await registrarSinHora(cx, it);
+    L = L.filter((x) => x.desde || x.hasta);
+    if (!L.length) return;
   }
   const res = new Array(L.length);
   let cursor = ahora;
@@ -272,9 +312,25 @@ async function procesarHecho(cx, items, ahora) {
 /* Lo que quedó "En progreso" y ya pasó su hora de fin: se asume hecho como estaba planificado (y se avisa) */
 function cerrarViejos(cx, ahora) {
   vivas(cx).forEach((t) => {
+    if (!t.hecho && t.estado !== "En progreso" && conHora(t) && !t.usado && (t.evento || FIJO_NOMBRE.test(t.nombre)) && !/sue[ñn]o|siesta/i.test(t.nombre) && ms(t.fin) < ahora - 10 * M && ms(t.fin) > ahora - 12 * 3600e3) {
+      const tapado = vivas(cx).some((o) => o !== t && o.hecho && conHora(o) && Math.min(ms(o.fin), ms(t.fin)) - Math.max(ms(o.inicio), ms(t.inicio)) > 10 * M);
+      if (!tapado) { cambiar(cx, t, { estado: "Hecho" }); t.usado = true; cx.log.push("✔️ Asumí que hiciste " + t.nombre + " " + hm(ms(t.inicio)) + "–" + hm(ms(t.fin)) + " (si no, decime)"); }
+    }
     if (t.estado === "En progreso" && conHora(t) && !t.usado && ms(t.fin) < ahora - 10 * M) {
       cambiar(cx, t, { estado: "Hecho" }); t.usado = true;
       cx.log.push("✔️ Asumí que hiciste " + t.nombre + " " + hm(ms(t.inicio)) + "–" + hm(ms(t.fin)) + " (si no, decime)");
+    }
+  });
+}
+/* Arranca otra cosa y la comida planificada justo antes ya pasó: se asume hecha (y se avisa), así no queda corrida para después */
+function asumirComidas(cx, ahora, it) {
+  if (!it || !it.nombre) return;
+  vivas(cx).forEach((t) => {
+    const c = comidaDe(t.nombre);
+    if (!c || t.hecho || t.estado === "En progreso" || t.usado || !conHora(t) || comidaDe(it.nombre) === c) return;
+    if (ms(t.fin) <= ahora + 5 * M && ms(t.fin) >= ahora - 60 * M && !vivas(cx).some((o) => o !== t && o.hecho && comidaDe(o.nombre) === c)) {
+      cambiar(cx, t, { estado: "Hecho" }); t.usado = true;
+      cx.log.push("✔️ Asumí que " + (c === "almuerzo" ? "almorzaste" : c === "cena" ? "cenaste" : c === "merienda" ? "merendaste" : "desayunaste") + " " + hm(ms(t.inicio)) + "–" + hm(ms(t.fin)) + " (si no, decime)");
     }
   });
 }
@@ -307,7 +363,7 @@ function procesarFinDia(cx, ahora, dormirHHMM) {
     if (t.hecho || t.estado === "En progreso" || t.pen) return;
     if (/sue[ñn]o/i.test(t.nombre)) { const dur = duracion(t) || 420; cambiar(cx, t, { inicio: aISO(r5(fin)), fin: aISO(r5(fin) + dur * M) }); return; }
     if (conHora(t) && ms(t.inicio) > fin + 6 * 3600e3) return;
-    if (esHabito(t)) { cambiar(cx, t, { inicio: cx.dia, fin: cx.dia, penalizado: true, perdidos: duracion(t) * 3 }); t.pen = true; sinCumplir.push(t.nombre + " (-" + duracion(t) * 3 + ")"); }
+    if (esHabito(t)) { const pm = (t.min || HABITOS[t.habilidad] || 30) * 3; cambiar(cx, t, { inicio: cx.dia, fin: cx.dia, penalizado: true, perdidos: pm }); t.pen = true; sinCumplir.push(t.nombre + " (-" + pm + ")"); }
     else { cambiar(cx, t, { archivar: true }); sacados.push(t.nombre); }
   });
   cx.cerrado = true;
@@ -333,12 +389,22 @@ async function procesarAhora(cx, it, ahora) {
   if (hab === "Estudios" && it.min > 95) { const n = Math.ceil(it.min / 95), c = Math.round(it.min / n); cx.resto = Array.from({ length: n - 1 }, () => Object.assign({}, it, { min: c })); it = Object.assign({}, it, { min: c }); }
   const s = ahora + Math.max(0, +it.en || 0) * M;
   const cand = vivas(cx).filter((t) => !t.hecho && parecido(t, it.nombre, hab)).sort((a, b) => (b.estado === "En progreso") - (a.estado === "En progreso") || Math.abs((conHora(a) ? ms(a.inicio) : s) - s) - Math.abs((conHora(b) ? ms(b.inicio) : s) - s))[0];
-  const min = it.min > 0 ? Math.round(it.min) : cand ? duracion(cand) : durDefecto(it.nombre, hab);
+  let min = it.min > 0 ? Math.round(it.min) : cand ? duracion(cand) : durDefecto(it.nombre, hab);
+  if (!(it.min > 0)) {
+    const prox = vivas(cx).filter((t) => t !== cand && conHora(t) && !t.hecho && (t.evento || cx.anclados.has(t.id) || FIJO_NOMBRE.test(t.nombre)) && ms(t.inicio) > s && !/sue[ñn]o/i.test(t.nombre)).map((t) => ms(t.inicio));
+    const tope = prox.length ? Math.floor((Math.min(...prox) - s) / M) : Infinity;
+    if (tope < min && tope >= 10) min = tope;
+  } else {
+    const prox = vivas(cx).filter((t) => t !== cand && conHora(t) && !t.hecho && (t.evento || cx.anclados.has(t.id) || FIJO_NOMBRE.test(t.nombre)) && ms(t.fin) > s && ms(t.inicio) < s + min * M && !/sue[ñn]o/i.test(t.nombre)).sort((a, b) => ms(a.inicio) - ms(b.inicio))[0];
+    if (prox && ms(prox.inicio) > s && ms(prox.inicio) - s >= 10 * M) { const nm = Math.floor((ms(prox.inicio) - s) / M); cx.log.push("✂️ " + it.nombre + " lo corto a las " + hm(ms(prox.inicio)) + " porque tenés " + prox.nombre); min = nm; }
+    else if (prox) cx.log.push("⚠️ Ojo: a las " + hm(ms(prox.inicio)) + " tenés " + prox.nombre + ".");
+  }
   const estado = (+it.en || 0) <= 10 ? "En progreso" : "Pendientes";
   vivas(cx).forEach((t) => { if (t.estado === "En progreso" && t !== cand) cambiar(cx, t, { estado: "Pendientes" }); });
   let t = cand;
-  if (t) cambiar(cx, t, { inicio: aISO(s), fin: aISO(s + min * M), min, estado });
-  else t = await crear(cx, { nombre: it.nombre, habilidad: hab, inicio: aISO(s), fin: aISO(s + min * M), min, estado });
+  const nota = it.detalle || it.antes || it.despues_de ? conTags(it.detalle || (cand ? cand.desc : ""), it.antes, it.despues_de) : null;
+  if (t) cambiar(cx, t, Object.assign({ inicio: aISO(s), fin: aISO(s + min * M), min, estado }, nota != null ? { nota } : {}));
+  else t = await crear(cx, { nombre: it.nombre, habilidad: hab, inicio: aISO(s), fin: aISO(s + min * M), min, estado, nota: nota || "" });
   t.usado = true; cx.anclados.add(t.id);
   cx.log.push("▶️ " + t.nombre + " " + hm(s) + "–" + hm(s + min * M));
 }
@@ -348,11 +414,13 @@ async function procesarDespues(cx, items, ahora) {
   for (const it of items || []) {
     if (!it || !it.nombre) continue;
     const hab = habDe(it.nombre, it.habilidad);
+    if (/^h[aá]bitos?$/.test(norm(it.nombre))) { vivas(cx).filter((t) => esHabito(t) && !t.hecho && !t.pen && t.estado !== "En progreso" && t.habilidad !== "Ejercicio").forEach((t) => { if (cx.prioridad.indexOf(t.id) < 0) cx.prioridad.push(t.id); }); continue; }
     if (hab === "Estudios" && it.min > 95) { const n = Math.ceil(it.min / 95), c = Math.round(it.min / n); for (let k = 0; k < n; k++) await procesarDespues(cx, [Object.assign({}, it, { min: c })], ahora); continue; }
     let t = vivas(cx).find((x) => !x.hecho && x.estado !== "En progreso" && !x.usado && !cx.anclados.has(x.id) && parecido(x, it.nombre, hab));
     const min = it.min > 0 ? Math.round(it.min) : t ? duracion(t) : durDefecto(it.nombre, hab);
-    if (t) cambiar(cx, t, { min });
-    else t = await crear(cx, { nombre: it.nombre, habilidad: hab, inicio: aISO(ahora), fin: aISO(ahora + min * M), min, estado: "Pendientes" });
+    const extra = it.antes || it.despues_de ? { nota: conTags(t ? t.desc : it.detalle || "", it.antes, it.despues_de) } : {};
+    if (t) cambiar(cx, t, Object.assign({ min }, extra));
+    else t = await crear(cx, Object.assign({ nombre: it.nombre, habilidad: hab, inicio: aISO(ahora), fin: aISO(ahora + min * M), min, estado: "Pendientes" }, extra));
     t.usado = true; cx.prioridad.push(t.id);
   }
 }
@@ -378,7 +446,7 @@ function procesarNoHace(cx, nombres) {
   for (const n of nombres || []) {
     const t = vivas(cx).find((x) => !x.hecho && (norm(x.nombre) === norm(n) || parecido(x, n, "")));
     if (!t) continue;
-    if (esHabito(t)) { cambiar(cx, t, { inicio: cx.dia, fin: cx.dia, estado: "Pendientes", penalizado: true, perdidos: duracion(t) * 3 }); t.pen = true; cx.log.push("🚫 " + t.nombre + " hoy no: penalizado (-" + duracion(t) * 3 + " puntos)"); }
+    if (esHabito(t) || (HABITOS[t.habilidad] && !DEPORTE.test(t.nombre))) { vivas(cx).filter((o) => o !== t && esHabito(o) && o.habilidad === t.habilidad && !o.hecho && !o.pen).forEach((o) => cambiar(cx, o, { archivar: true })); cambiar(cx, t, { inicio: cx.dia, fin: cx.dia, estado: "Pendientes", evento: false, penalizado: true, perdidos: (t.min || HABITOS[t.habilidad] || 30) * 3 }); t.pen = true; cx.log.push("🚫 " + t.nombre + " hoy no: penalizado (-" + (t.min || HABITOS[t.habilidad] || 30) * 3 + " puntos)"); }
     else { cambiar(cx, t, { archivar: true }); cx.log.push("🚫 saqué " + t.nombre); }
   }
 }
@@ -387,9 +455,11 @@ function procesarNoHace(cx, nombres) {
 function sanear(cx) {
   vivas(cx).forEach((t) => { if (conHora(t) && ms(t.fin) <= ms(t.inicio)) { const m = t.min || 10; cambiar(cx, t, { fin: aISO(ms(t.inicio) + m * M) }); } });
   Object.keys(HABITOS).forEach((h) => {
-    const del = vivas(cx).filter((t) => t.habilidad === h || norm(t.nombre) === norm(NOMBRE_HABITO[h]));
-    const hechos = del.filter((t) => t.hecho), pend = del.filter((t) => !t.hecho && t.estado !== "En progreso");
-    if (hechos.length || del.some((t) => t.estado === "En progreso")) pend.forEach((t) => cambiar(cx, t, { archivar: true }));
+    /* el hábito ya está cubierto si se hizo (o está en curso) algo de esa habilidad que no sea otro deporte, o si hay un evento fijo que es ese mismo hábito (ej. "Gimnasio 11:30") */
+    const mismo = (t) => t.habilidad === h && !(h === "Ejercicio" && DEPORTE.test(t.nombre));
+    const cubre = vivas(cx).some((t) => mismo(t) && (t.hecho || t.estado === "En progreso" || (t.evento && conHora(t))));
+    const pend = vivas(cx).filter((t) => esHabito(t) && t.habilidad === h && !t.hecho && t.estado !== "En progreso" && !t.pen);
+    if (cubre) pend.forEach((t) => cambiar(cx, t, { archivar: true }));
     else pend.slice(1).forEach((t) => cambiar(cx, t, { archivar: true }));
   });
   const reg = vivas(cx).filter((t) => (t.hecho || t.estado === "En progreso") && conHora(t)).sort((a, b) => ms(a.inicio) - ms(b.inicio));
@@ -408,32 +478,123 @@ function sanear(cx) {
     else { const nf = ms(queda.inicio); cambiar(cx, fuera, { fin: aISO(nf), min: Math.max(1, Math.round((nf - ms(fuera.inicio)) / M)) }); }
   }
 }
-/* Coloca bloques uno detrás de otro desde 'cursor', esquivando los fijos, sin huecos. */
-function colocar(items, ocupado, cursor, limite) {
-  const fijos = ocupado.slice(), cola = items.slice(), puestos = [], afuera = [];
-  while (cola.length) {
-    let i = cola.findIndex((it) => it.comida && it.desde && it.desde <= cursor);
-    if (i < 0) i = cola.findIndex((it) => !it.desde || it.desde <= cursor);
-    if (i < 0) { const sig = Math.min.apply(null, cola.map((it) => it.desde)); i = cola.findIndex((it) => it.desde === sig); }
-    const it = cola.splice(i, 1)[0];
-    let x = Math.max(cursor, it.desde || 0), mov = true;
-    while (mov) { mov = false; for (const [a, b] of fijos) if (x < b && x + it.dur > a) {
-      /* hueco antes de algo fijo: si es estudio o trabajo, lo parto y lleno el hueco */
-      const hueco = a - x;
-      if (it.partible && x >= a - hueco && hueco >= 25 * M && hueco < it.dur && x >= Math.max(cursor, it.desde || 0)) {
-        const resto = Object.assign({}, it, { dur: it.dur - hueco, parte: true });
-        cola.unshift(resto); it.dur = hueco; mov = false; break;
-      }
-      x = b; mov = true; } }
-    if (x + it.dur > limite) { afuera.push(it); continue; }
-    if (it.parte) { puestos.push([Object.assign({}, it, { nuevo: true }), x, x + it.dur]); fijos.push([x, x + it.dur]); cursor = x + it.dur + 5 * M; continue; }
-    puestos.push([it, x, x + it.dur]); fijos.push([x, x + it.dur]);
-    cursor = x + it.dur + (it.dur >= 45 && !it.comida ? 5 * M : 0);
+/* Resuelve una restricción ("12:00", "Pádel", "Almuerzo") contra lo fijo o ya hecho del día.
+   'despues' -> hora en que termina (incluye el traslado de vuelta); 'antes' -> hora en que empieza (incluye el traslado de ida). null si no hay nada fijo con ese nombre. */
+function resolver(cx, ref, tipo, esFija) {
+  ref = normRef(ref);
+  if (/^\d{2}:\d{2}$/.test(ref)) return enHora(cx.dia, ref);
+  const r = norm(ref), fijo = (t) => conHora(t) && (t.hecho || (esFija ? esFija(t) : t.evento || cx.anclados.has(t.id) || FIJO_NOMBRE.test(t.nombre)));
+  const c = vivas(cx).filter((t) => fijo(t) && !/traslado/i.test(t.nombre) && (norm(t.nombre).includes(r) || r.includes(norm(t.nombre)) || parecido(t, ref, "")))
+    .sort((a, b) => ms(a.inicio) - ms(b.inicio));
+  if (!c.length) return null;
+  const tras = vivas(cx).filter((t) => conHora(t) && /traslado|colectivo|viaje|vuelta/i.test(t.nombre));
+  if (tipo === "despues") {
+    let e = ms(c[c.length - 1].fin), mov = true;
+    while (mov) { mov = false; const v = tras.find((t) => ms(t.inicio) >= e - M && ms(t.inicio) <= e + 15 * M && ms(t.fin) > e); if (v) { e = ms(v.fin); mov = true; } }
+    return e;
   }
-  return { puestos, afuera };
+  let s = ms(c[0].inicio), mov = true;
+  while (mov) { mov = false; const v = tras.find((t) => ms(t.fin) <= s + M && ms(t.fin) >= s - 15 * M && ms(t.inicio) < s); if (v) { s = ms(v.inicio); mov = true; } }
+  return s;
 }
 
-/* Reordena TODO lo pendiente del día desde ahora: sin superposiciones, sin huecos, respetando lo fijo. */
+/* Planificador: llena las ventanas libres desde 'cursor' hasta 'limite' sin pisar lo ocupado.
+   - deja 5 min de pausa entre bloques (10 después de bloques de 1 h o más); después de un traslado no hay pausa
+   - respeta "antes de" (si algo con plazo peligra, lo de antes se acorta o se corre) y "después de"
+   - comidas cerca de su hora natural; la siesta va justo después del almuerzo y nunca antes
+   - estudio y trabajo se pueden partir (bloques de 20 min o más) para llenar huecos; lo demás entra entero o espera
+   ocupado: [[inicio, fin, pausaDespués]] */
+function colocar(items, ocupado, cursor, limite) {
+  const occ = ocupado.map((o) => { const g = o[2] == null ? 5 * M : o[2]; return [o[0], o[1], g ? r5(o[1] + g) - o[1] : 0, !!o[3]]; });
+  const cola = items.map((it) => Object.assign({}, it)), puestos = [], afuera = [], avisos = [], fusion = [];
+  const MIN_PARTE = 20 * M;
+  const libreDesde = (x) => { let mov = true; while (mov) { mov = false; for (const [a, b, g] of occ) if (a <= x && x < b + g) { x = b + g; mov = true; } } return x; };
+  const f5 = (v) => Math.floor(v / (5 * M)) * 5 * M;
+  const proxOcc = (x) => Math.min(limite, ...occ.filter((o) => o[0] >= x).map((o) => o[0]));
+  /* cada cosa ocupada bloquea [inicio - 5 min (salvo traslados), fin + pausa) */
+  const pre = (o) => (o[3] ? 0 : 5 * M);
+  const ultimoInicio = (d, hasta, desde) => {
+    let e = Math.min(hasta, limite);
+    for (let k = 0; k < 60; k++) { const x = e - d; if (x < desde) return -Infinity; const sol = occ.filter((o) => o[0] - pre(o) < e && o[1] + o[2] > x); if (!sol.length) return x; e = Math.min(...sol.map((o) => o[0] - pre(o))); }
+    return -Infinity;
+  };
+  const sinPausaAntes = (a) => occ.some((o) => o[0] === a && o[3]);
+  const pendiente = (it, ref) => cola.some((o) => o !== it && o.t && parecido(o.t, ref, ""));
+  const temprano = (it) => {
+    let d = it.desde || 0;
+    if (it.tras) { const p = puestos.filter((q) => q[0].t && parecido(q[0].t, it.tras, "")).sort((a, b) => b[2] - a[2])[0]; if (p) d = Math.max(d, p[2] + 5 * M); else if (pendiente(it, it.tras)) return Infinity; else if (it.siesta) d = Math.max(d, it.sinAlmuerzo || 0); }
+    return d;
+  };
+  let x = cursor, vueltas = 0;
+  while (cola.length && vueltas++ < 3000) {
+    x = libreDesde(x);
+    if (x >= limite) break;
+    const fin = proxOcc(x), room = fin - x - (fin < limite && !sinPausaAntes(fin) ? 5 * M : 0);
+    const lsDe = (it) => ultimoInicio(it.partible && !isFinite(it.hasta) ? Math.min(it.dur, MIN_PARTE) : it.dur, it.hasta, Math.max(x, temprano(it) === Infinity ? x : temprano(it)));
+    /* plazos: lo que ya no llega a tiempo se avisa (la siesta tarde no se hace) */
+    for (const it of cola.slice()) if (isFinite(it.hasta) && ultimoInicio(it.partible ? Math.min(it.dur, MIN_PARTE) : it.dur, it.hasta, Math.max(x, temprano(it) === Infinity ? x : temprano(it))) === -Infinity) {
+      if (it.siesta || it.comida || (it.t && it.t.relleno)) { cola.splice(cola.indexOf(it), 1); afuera.push(it); } else { avisos.push(it); it.hasta = Infinity; }
+    }
+    const plazos = cola.filter((it) => isFinite(it.hasta) && !it.comida && !it.siesta && !(it.t && it.t.relleno)).map((it) => ({ it, ls: ultimoInicio(it.dur, it.hasta, Math.max(x, temprano(it) === Infinity ? x : temprano(it))) })).filter((p) => p.ls > -Infinity).sort((a, b) => a.ls - b.ls);
+    /* la siesta va pegada al almuerzo: si está por habilitarse, se la espera */
+    const sies = cola.find((it) => it.siesta && temprano(it) > x && temprano(it) - x <= 10 * M);
+    if (sies && room >= 0) { x = temprano(sies); continue; }
+    const elig = cola.filter((it) => temprano(it) <= x);
+    if (!elig.length) { const t = Math.min(...cola.map(temprano)); if (!isFinite(t)) break; x = Math.max(x + M, t); continue; }
+    /* la comida va primero cuando llega su hora (o si después de esta ventana ya sería muy tarde); antes de eso, solo si no entra otra cosa */
+    const yaToca = (it) => !it.pref || x >= it.pref - 30 * M || (Math.max(x, it.pref) + it.dur > fin - 5 * M && fin < limite && libreDesde(fin) > it.pref + 90 * M);
+    const comidas = elig.filter((it) => it.comida && yaToca(it)).sort((a, b) => (a.pref || 0) - (b.pref || 0));
+    const comidasTemprano = elig.filter((it) => it.comida && !yaToca(it));
+    const siestas = elig.filter((it) => it.siesta);
+    const resto = elig.filter((it) => !it.comida && !it.siesta).sort((a, b) => a.orden - b.orden);
+    const urg = plazos.find((p) => temprano(p.it) <= x);
+    /* si algo con plazo está por quedar afuera, va primero */
+    const prim = elig.filter((it) => it.primero && !it.yaArranco);
+    const orden = prim.concat(urg && urg.ls - x < 10 * M ? [urg.it] : [], comidas, siestas, resto.filter((it) => prim.indexOf(it) < 0), comidasTemprano);
+    let elegido = null, dur = 0;
+    for (const c of orden) {
+      let lim = c.dur;
+      const lsPropio = (plazos.find((p) => p.it === c) || {}).ls;
+      for (const p of plazos) if (p.it !== c && !(lsPropio != null && lsPropio <= p.ls)) { let tope = p.ls - x - 5 * M; if (tope >= 60 * M) tope = p.ls - x - 10 * M; tope = f5(x + tope) - x; if (x + Math.min(lim, c.dur) + pausaDe(Math.min(lim, c.dur)) > p.ls) lim = Math.min(lim, tope); }
+      if (isFinite(c.hasta)) lim = Math.min(lim, c.hasta - x);
+      if (c.primero) lim = Math.max(lim, Math.min(c.dur, MIN_PARTE));
+      /* no tapar una comida que ya está por llegar */
+      const com = cola.find((m) => m.comida && m !== c && m.pref && m.pref > x && x + lim > m.pref + 15 * M);
+      if (c.partible && com && !c.primero && lsPropio == null) lim = Math.min(lim, com.pref - x - 5 * M);
+      let d;
+      if (c.partible) {
+        d = Math.min(c.dur, lim, room);
+        if (d < Math.min(c.dur, MIN_PARTE)) continue;
+        if (d < c.dur && c.dur - d < 15 * M && d + (c.dur - d) <= Math.min(lim, room)) d = c.dur;
+      }
+      else { if (lim < c.dur || c.dur > room) continue; d = c.dur; }
+      elegido = c; dur = d; break;
+    }
+    /* nada encaja con todas las reglas blandas: antes que dejar la ventana vacía, entra lo primero que quepa */
+    if (!elegido) for (const c of orden) {
+      if (c.siesta && c.sinAlmuerzo && x < c.sinAlmuerzo) continue;
+      const lim = isFinite(c.hasta) ? c.hasta - x : c.dur;
+      const d = c.partible ? Math.min(c.dur, room, lim) : c.dur;
+      if ((c.partible ? d >= Math.min(c.dur, MIN_PARTE) : c.dur <= room && c.dur <= lim)) { elegido = c; dur = d; break; }
+    }
+    if (!elegido) { x = fin; continue; }
+    const idx = cola.indexOf(elegido); cola.splice(idx, 1);
+    /* relleno del mismo tipo justo después de otro relleno igual: se suma al bloque anterior (hasta 90 min), sin bloques sueltos de 30 */
+    const prev = puestos[puestos.length - 1];
+    if (prev && elegido.t && prev[0].t && elegido.t.relleno && prev[0].t.relleno && elegido.t.habilidad === "Trabajo" && prev[0].t.nombre === elegido.t.nombre && prev[2] - prev[1] + dur <= 90 * M && !occ.some((o) => o[0] >= prev[2] && o[0] < x + dur && o !== occ[occ.length - 1])) {
+      const nf = prev[2] + dur; prev[2] = nf; const o = occ[occ.length - 1]; o[1] = nf; o[2] = r5(nf + pausaDe(nf - prev[1])) - nf; fusion.push(elegido); x = nf; continue;
+    }
+    if (dur < elegido.dur && !elegido.primero && elegido.dur - dur >= 15 * M) cola.splice(idx, 0, Object.assign({}, elegido, { dur: elegido.dur - dur, parte: true, hasta: elegido.hasta }));
+    puestos.push([elegido.parte ? Object.assign({}, elegido, { nuevo: true }) : elegido, x, x + dur]);
+    const sinPausa = /traslado/i.test(elegido.t ? elegido.t.nombre : "");
+    const g = sinPausa ? 0 : pausaDe(dur);
+    occ.push([x, x + dur, r5(x + dur + g) - (x + dur)]);
+    x = x + dur;
+  }
+  return { puestos, afuera: afuera.concat(cola), avisos, fusion };
+}
+
+/* Reordena TODO lo pendiente del día desde ahora: sin superposiciones, con pausas cortas, respetando lo fijo y las restricciones. */
 function reordenar(cx, desdeMs, limiteForzado) {
   const vs = vivas(cx);
   const sue = vs.find((t) => /sue[ñn]o/i.test(t.nombre) && !t.hecho && conHora(t) && ms(t.inicio) > desdeMs);
@@ -441,39 +602,92 @@ function reordenar(cx, desdeMs, limiteForzado) {
   const habSinHora = (t) => !conHora(t) && esHabito(t) && !t.hecho && !t.pen && t.estado !== "En progreso" && !cx.cerrado;
   vs.filter(habSinHora).forEach((t) => { const d = (t.min || HABITOS[t.habilidad] || 30) * M; t.inicio = aISO(desdeMs); t.fin = aISO(desdeMs + d); t.sinHora = true; });
   const esFija = (t) => t.hecho || t.estado === "En progreso" || t.evento || cx.anclados.has(t.id) || FIJO_NOMBRE.test(t.nombre) || !conHora(t);
-  const ocupado = vs.filter((t) => conHora(t) && esFija(t) && !t.hecho && ms(t.fin) > desdeMs).map((t) => [ms(t.inicio), ms(t.fin)])
-    .concat(vs.filter((t) => t.hecho && conHora(t) && ms(t.fin) > desdeMs).map((t) => [ms(t.inicio), ms(t.fin)]));
+  const ida = (t) => /traslado|colectivo|viaje/i.test(t.nombre) && !/casa|vuelta|regreso/i.test(t.nombre);
+  const gapDe = (t) => (ida(t) ? 0 : /traslado|colectivo|viaje/i.test(t.nombre) ? 5 * M : pausaDe(ms(t.fin) - ms(t.inicio)));
+  const ocupado = vs.filter((t) => conHora(t) && esFija(t) && ms(t.fin) > desdeMs - 15 * M && !(/sue[ñn]o/i.test(t.nombre) && duracion(t) >= 180 && t.hecho))
+    .map((t) => [ms(t.inicio), ms(t.fin), gapDe(t), ida(t) || (vs.some((o) => ida(o) && conHora(o) && ms(o.fin) === ms(t.inicio)))]);
   /* comidas que quedaron muy atrás y nunca se reportaron: ya fueron, se sacan */
   vs.filter((t) => conHora(t) && !esFija(t) && comidaDe(t.nombre) && ms(t.inicio) < desdeMs - 90 * M).forEach((t) => cambiar(cx, t, { archivar: true }));
+  const fx = vs.filter((t) => conHora(t) && !t.hecho && (t.evento || cx.anclados.has(t.id)) && ms(t.fin) > desdeMs && !/sue[ñn]o/i.test(t.nombre)).sort((a, b) => ms(a.inicio) - ms(b.inicio));
+  for (let i = 0; i < fx.length; i++) for (let j = i + 1; j < fx.length; j++) if (ms(fx[j].inicio) < ms(fx[i].fin) && (cx.cambios.has(fx[i].id) || cx.cambios.has(fx[j].id)) && !(cx.avisados || (cx.avisados = new Set())).has(fx[i].id + fx[j].id)) { cx.avisados.add(fx[i].id + fx[j].id); cx.log.push("⚠️ Se pisan " + fx[i].nombre + " (" + hm(ms(fx[i].inicio)) + "–" + hm(ms(fx[i].fin)) + ") y " + fx[j].nombre + " (" + hm(ms(fx[j].inicio)) + "–" + hm(ms(fx[j].fin)) + "). Decime cuál cambio."); }
   const flex = vivas(cx).filter((t) => conHora(t) && !esFija(t));
-  const orden = (t) => { const i = cx.prioridad.indexOf(t.id); if (i >= 0) return i - 1000; if (t.sinHora) return /medit/i.test(t.nombre) ? -2000 : 9e15; return ms(t.inicio); };
-  flex.sort((a, b) => orden(a) - orden(b));
-  const items = flex.map((t) => { const c = comidaDe(t.nombre); return { t, dur: duracion(t) * M, comida: !!c, partible: !c && (t.habilidad === "Estudios" || t.habilidad === "Trabajo") && !FIJO_NOMBRE.test(t.nombre), desde: c && COMIDA[c] ? enHora(cx.dia, hh(COMIDA[c])) : 0 }; });
-  let { puestos, afuera } = colocar(items, ocupado, r5(desdeMs), limite);
-  /* si no entra todo, primero se caen los bloques flexibles (no los hábitos ni lo que pidió recién) */
+  const ordenDe = (t) => { const i = cx.prioridad.indexOf(t.id); if (i >= 0) return i - 1e6; if (t.sinHora) return /medit/i.test(t.nombre) ? -2e6 : 9e15; return ms(t.inicio); };
+  flex.sort((a, b) => ordenDe(a) - ordenDe(b));
+  const items = flex.map((t, k) => {
+    const c = comidaDe(t.nombre), tg = tags(t);
+    const it = { t, dur: duracion(t) * M, comida: !!c, siesta: /siesta/i.test(t.nombre), partible: !c && (t.habilidad === "Estudios" || t.habilidad === "Trabajo") && !FIJO_NOMBRE.test(t.nombre), desde: 0, hasta: Infinity, orden: k, primero: t.id === cx.primero };
+    if (c && c !== "desayuno") { it.pref = enHora(cx.dia, hh(COMIDA[c])); it.desde = it.pref - (c === "merienda" ? 30 : 60) * M; it.hasta = enHora(cx.dia, c === "cena" ? "23:30" : c === "almuerzo" ? "16:00" : "19:00") + it.dur; }
+    if (c === "desayuno") it.hasta = enHora(cx.dia, "12:00") + it.dur;
+    if (it.siesta) { it.hasta = enHora(cx.dia, "18:30"); it.sinAlmuerzo = enHora(cx.dia, "13:30"); if (!tg.despues) tg.despues = "Almuerzo"; }
+    if (tg.antes) { const v = resolver(cx, tg.antes, "antes", esFija); if (v != null) it.hasta = v; }
+    if (tg.despues) {
+      const v = resolver(cx, tg.despues, "despues", esFija);
+      if (v != null) it.desde = Math.max(it.desde, v);
+      else if (flex.some((o) => o !== t && parecido(o, tg.despues, ""))) it.tras = tg.despues;
+      else if (it.siesta) it.desde = Math.max(it.desde, enHora(cx.dia, "13:30"));
+    }
+    return it;
+  });
+  const arranque = cx.primero ? desdeMs : r5(desdeMs);
+  let { puestos, afuera, avisos, fusion } = colocar(items, ocupado, arranque, limite);
+  /* si no entra todo, primero se caen los bloques flexibles de relleno (no los hábitos ni lo que pidió) */
   const sacados = [];
-  while (afuera.some((it) => esHabito(it.t))) {
+  const habFuera = (af) => af.filter((it) => esHabito(it.t) && !puestosDe(it)).length;
+  let res = { puestos, afuera, avisos, fusion };
+  const puestosDe = (it) => res.puestos.some((p) => p[0].t === it.t);
+  for (let vuelta = 0; vuelta < 40 && habFuera(res.afuera); vuelta++) {
     let k = -1;
-    for (let j = items.length - 1; j >= 0; j--) { const it = items[j]; if (!esHabito(it.t) && !it.comida && cx.prioridad.indexOf(it.t.id) < 0) { k = j; break; } }
+    for (let j = items.length - 1; j >= 0; j--) { const it = items[j]; if (!esHabito(it.t) && !it.comida && !it.primero && cx.prioridad.indexOf(it.t.id) < 0) { k = j; break; } }
+    if (k < 0) for (let j = items.length - 1; j >= 0; j--) { const it = items[j]; if (it.t.relleno && res.puestos.some((p) => p[0].t === it.t)) { k = j; break; } }
     if (k < 0) break;
-    sacados.push(items.splice(k, 1)[0]);
-    ({ puestos, afuera } = colocar(items, ocupado, r5(desdeMs), limite));
+    const antes = habFuera(res.afuera), quitado = items.splice(k, 1)[0];
+    const prueba = colocar(items, ocupado, arranque, limite);
+    const r0 = res; res = prueba;
+    if (habFuera(prueba.afuera) >= antes) { res = r0; items.splice(k, 0, quitado); break; }
+    sacados.push(quitado);
   }
+  ({ puestos, afuera, avisos, fusion } = res);
   afuera = afuera.concat(sacados);
+  fusion.forEach((it) => cambiar(cx, it.t, { archivar: true }));
   const partes = puestos.filter((p) => p[0].nuevo); puestos = puestos.filter((p) => !p[0].nuevo);
   puestos.forEach(([it, s, e]) => { if (it.t.sinHora || ms(it.t.inicio) !== s || ms(it.t.fin) !== e) cambiar(cx, it.t, { inicio: aISO(s), fin: aISO(e), min: Math.round((e - s) / M) }); });
-  partes.forEach(([it, s, e]) => { cx.porCrear = (cx.porCrear || []).concat([{ nombre: it.t.nombre, habilidad: it.t.habilidad, inicio: aISO(s), fin: aISO(e), min: Math.round((e - s) / M), estado: "Pendientes" }]); });
+  partes.forEach(([it, s, e]) => { cx.porCrear = (cx.porCrear || []).concat([{ nombre: it.t.nombre, habilidad: it.t.habilidad, inicio: aISO(s), fin: aISO(e), min: Math.round((e - s) / M), estado: "Pendientes", nota: it.t.desc || "" }]); });
+  const vistos = new Set();
+  avisos.forEach((it) => { if (vistos.has(it.t.id)) return; vistos.add(it.t.id); const p = puestos.find((q) => q[0].t === it.t); const tg = tags(it.t); if (p) cx.log.push("⚠️ " + it.t.nombre + " no llega " + (tg.antes ? "antes de " + tg.antes : "a tiempo") + ": lo puse " + hm(p[1]) + "–" + hm(p[2])); });
   /* lo que pidió explícitamente nunca se cae: se pone igual a continuación (hasta las 05:00) */
-  const pedidos = afuera.filter((it) => !it.t.relleno && !cx.planificando && (cx.prioridad.indexOf(it.t.id) >= 0 || cx.anclados.has(it.t.id)));
+  const pedidos = afuera.filter((it) => !it.t.relleno && !it.siesta && !cx.planificando && (cx.prioridad.indexOf(it.t.id) >= 0 || cx.anclados.has(it.t.id)));
   afuera = afuera.filter((it) => pedidos.indexOf(it) < 0);
   if (pedidos.length) {
-    const ult = Math.max(r5(desdeMs), ...puestos.map((p) => p[2]), ...ocupado.filter((o) => o[0] < limite).map((o) => o[1]));
-    const extra = colocar(pedidos, ocupado.concat(puestos.map((p) => [p[1], p[2]])), ult, enHora(cx.dia, "04:55"));
-    extra.puestos.forEach(([it, a, b]) => { if (ms(it.t.inicio) !== a || ms(it.t.fin) !== b) cambiar(cx, it.t, { inicio: aISO(a), fin: aISO(b) }); });
+    const ult = Math.max(arranque, ...puestos.map((p) => p[2] + pausaDe(p[2] - p[1])), ...ocupado.filter((o) => o[0] < limite).map((o) => o[1] + o[2]));
+    const extra = colocar(pedidos.map((it) => Object.assign(it, { desde: 0, hasta: Infinity, tras: null })), ocupado.concat(puestos.map((p) => [p[1], p[2], pausaDe(p[2] - p[1])])), ult, enHora(cx.dia, "04:55"));
+    extra.puestos.forEach(([it, a, b]) => { if (it.nuevo) cx.porCrear = (cx.porCrear || []).concat([{ nombre: it.t.nombre, habilidad: it.t.habilidad, inicio: aISO(a), fin: aISO(b), min: Math.round((b - a) / M), estado: "Pendientes" }]); else if (ms(it.t.inicio) !== a || ms(it.t.fin) !== b) cambiar(cx, it.t, { inicio: aISO(a), fin: aISO(b), min: Math.round((b - a) / M) }); });
     afuera = afuera.concat(extra.afuera);
   }
+  /* si quedó un hueco de 30 min o más (porque algo se corrió o se cayó), se llena con estudio o trabajo, sin inventar otra cosa */
+  if (!cx.planificando && !cx.cerrado && !cx.otroDia) {
+    const iv = ocupado.map((o) => [o[0], o[1] + o[2]]).concat(puestos.map((p) => [p[1], r5(p[2] + pausaDe(p[2] - p[1]))]), (cx.porCrear || []).map((p) => [ms(p.inicio), r5(ms(p.fin) + 5 * M)])).sort((a, b) => a[0] - b[0]);
+    const estudio = vivas(cx).filter((t) => t.habilidad === "Estudios" && !t.hecho && conHora(t) && !FIJO_NOMBRE.test(t.nombre) && !t.archivado).sort((a, b) => ms(a.inicio) - ms(b.inicio))[0];
+    const desdeEst = estudio ? (() => { const tg = tags(estudio); const v = tg.despues ? resolver(cx, tg.despues, "despues", esFija) : null; return v || 0; })() : Infinity;
+    let cur = arranque;
+    for (const [a, b] of iv) {
+      if (a - 5 * M - cur >= 30 * M && cur < limite) {
+        let x0 = cur; const tope = Math.min(a - 5 * M, limite);
+        while (tope - x0 >= 25 * M) {
+          const d = Math.min(tope - x0, 75 * M), usaEst = estudio && x0 >= desdeEst && d >= 45 * M;
+          cx.porCrear = (cx.porCrear || []).concat([{ nombre: usaEst ? estudio.nombre : "Trabajo Diario", habilidad: usaEst ? "Estudios" : "Trabajo", inicio: aISO(x0), fin: aISO(x0 + d), min: Math.round(d / M), estado: "Pendientes", nota: usaEst ? estudio.desc || "" : "" }]);
+          x0 = r5(x0 + d + pausaDe(d));
+        }
+      }
+      cur = Math.max(cur, b);
+    }
+  }
+  const vistosA = new Set();
   afuera.forEach((it) => {
+    if (vistosA.has(it.t.id)) { return; } vistosA.add(it.t.id);
+    const yaPuesto = puestos.some((p) => p[0].t === it.t);
+    if (yaPuesto) { if (!it.t.relleno && (it.t.habilidad === "Estudios" || it.t.habilidad === "Trabajo")) { cx.sinTiempo = cx.sinTiempo || {}; cx.sinTiempo[it.t.nombre] = (cx.sinTiempo[it.t.nombre] || 0) + Math.round(it.dur / M); } return; }
     if (it.t.relleno) { cambiar(cx, it.t, { archivar: true }); return; }
+    if (it.siesta) { cambiar(cx, it.t, { archivar: true }); cx.quitados.push(it.t.nombre + " (después del almuerzo no quedaba lugar)"); return; }
     if (!esHabito(it.t) && (it.t.habilidad === "Estudios" || it.t.habilidad === "Trabajo")) {
       cambiar(cx, it.t, { archivar: true }); cx.sinTiempo = cx.sinTiempo || {}; cx.sinTiempo[it.t.nombre] = (cx.sinTiempo[it.t.nombre] || 0) + Math.round(it.dur / M); return;
     }
@@ -493,50 +707,75 @@ async function marcarHuecos(cx, ahora) {
   for (const t of reg.slice(1)) { const a = ms(t.inicio); if (a - cur > 30 * M) huecos.push([cur, a]); cur = Math.max(cur, ms(t.fin)); }
   if (tope - cur > 30 * M) huecos.push([cur, tope]);
   for (const [a, b] of huecos.filter(([a, b]) => b - a <= 5 * 3600e3)) {
-    if (plan.some((t) => FIJO_NOMBRE.test(t.nombre) && ms(t.inicio) < b && ms(t.fin) > a)) continue;
+    if (plan.some((t) => (FIJO_NOMBRE.test(t.nombre) || t.evento) && ms(t.inicio) < b && ms(t.fin) > a)) continue;
     await crear(cx, { nombre: "Sin registrar", habilidad: "", inicio: aISO(a), fin: aISO(b), min: Math.round((b - a) / M), estado: "Hecho", nota: "Contale al bot qué hiciste y se reemplaza" });
     cx.sinRegistro.push(hm(a) + " a " + hm(b));
   }
 }
 
-/* Planificar un día entero (hoy desde ahora, o un día futuro) */
-async function planificarDia(env, p, hoy, ahora) {
+/* Planificar un día entero (hoy desde ahora, o un día futuro).
+   primero: lo que arranca ahora sin duración fija ("ahora me pongo con el negocio a full"): dura lo que el día permite (máx. 2 h) */
+async function planificarDia(env, p, hoy, ahora, primero) {
   const dia = p.fecha && /^\d{4}-\d{2}-\d{2}$/.test(p.fecha) ? p.fecha : hoy;
   const cx = await cargarDia(env, dia);
   cx.planificando = true;
   const desp = enHora(dia, p.despertar || "08:00"), dormir = enHora(dia, p.dormir || "00:00");
-  const inicio = dia === hoy ? Math.max(ahora, desp) : desp;
+  /* hoy: si ya me está escribiendo, está despierto: el día arranca ahora */
+  const inicio = dia === hoy ? (primero || !p.despertar ? ahora : Math.max(ahora, desp)) : desp;
   if (p.fijos) await procesarFijos(cx, p.fijos.map((f) => Object.assign({ fecha: dia }, f)));
   /* lo flexible pendiente viejo se reemplaza por el plan nuevo (los hábitos y lo fijo se conservan) */
   vivas(cx).forEach((t) => { if (!t.hecho && t.estado !== "En progreso" && !t.evento && !cx.anclados.has(t.id) && !FIJO_NOMBRE.test(t.nombre) && !esHabito(t) && conHora(t) && ms(t.inicio) >= inicio - 5 * M) cambiar(cx, t, { archivar: true }); });
-  const lista = [];
+  if (p.sin && p.sin.length) procesarNoHace(cx, p.sin);
+  const orden = [], relleno = [];
+  const nuevo = async (b, min) => {
+    const hab = habDe(b.nombre, b.habilidad);
+    const t = await crear(cx, { nombre: b.nombre, habilidad: hab, min, inicio: aISO(inicio), fin: aISO(inicio + min * M), estado: "Pendientes", nota: conTags(b.detalle || "", b.antes, b.despues_de) });
+    (b.relleno ? relleno : orden).push(t.id); if (b.relleno) t.relleno = true;
+    return t;
+  };
+  const habPend = (h) => vivas(cx).find((t) => esHabito(t) && t.habilidad === h && !t.hecho && t.estado !== "En progreso" && !t.pen);
+  const habCubierto = (h) => vivas(cx).some((t) => t.habilidad === h && (t.hecho || t.estado === "En progreso" || t.pen || (t.evento && conHora(t) && !(h === "Ejercicio" && DEPORTE.test(t.nombre)))));
+  const ponerHabito = async (h, b) => {
+    let t = habPend(h);
+    if (!t) { if (habCubierto(h) && !b) return null; t = await crear(cx, { nombre: NOMBRE_HABITO[h], habilidad: h, min: HABITOS[h], inicio: cx.dia, fin: cx.dia, estado: "Pendientes" }); }
+    if (b) cambiar(cx, t, { min: b.min > 0 ? Math.round(b.min) : t.min || HABITOS[h], nota: conTags(t.desc || b.detalle || "", b.antes, b.despues_de) });
+    if (orden.indexOf(t.id) < 0) orden.push(t.id);
+    return t;
+  };
+  if (primero && dia === hoy) {
+    const t = await nuevo(Object.assign({}, primero, { relleno: false }), primero.min > 0 ? Math.round(primero.min) : 120);
+    cx.primero = t.id;
+  }
   const quiere = (n) => !vivas(cx).some((t) => comidaDe(t.nombre) === n && (t.hecho || ms(t.inicio || 0) >= inicio - 60 * M)) && !(p.bloques || []).some((b) => comidaDe(b.nombre) === n);
-  if (quiere("desayuno") && inicio <= desp + 30 * M) lista.push({ nombre: "Desayuno", min: 30 });
-  const hab = vivas(cx).filter((t) => esHabito(t) && !t.hecho && t.estado !== "En progreso");
-  const yaHecho = (h) => vivas(cx).some((t) => t.hecho && t.habilidad === h);
-  const habFaltan = Object.keys(HABITOS).filter((h) => h !== "Ejercicio" && !yaHecho(h) && !hab.some((t) => t.habilidad === h) && !(p.bloques || []).some((b) => habDe(b.nombre, b.habilidad) === h) && !(p.sin || []).some((n) => norm(n) === norm(NOMBRE_HABITO[h])));
-  if (habFaltan.indexOf("Espiritual") >= 0) lista.push({ nombre: "Meditar", habilidad: "Espiritual", min: 7 });
-  (p.bloques || []).forEach((b) => {
+  if (quiere("desayuno") && inicio <= desp + 30 * M) await nuevo({ nombre: "Desayuno" }, 30);
+  for (const b of p.bloques || []) {
+    if (!b || !b.nombre) continue;
+    if (/^h[aá]bitos?$/.test(norm(b.nombre))) { for (const h of ["Espiritual", "Lectura", "Finanzas", "Marca Personal"]) if (!habCubierto(h)) await ponerHabito(h, b.antes || b.despues_de ? b : null); continue; }
     const hb = habDe(b.nombre, b.habilidad);
-    if (HABITOS[hb] && vivas(cx).some((t) => t.habilidad === hb && (t.hecho || !t.archivado))) return;
-    const h = hb, total = Math.max(5, Math.round(+b.min || durDefecto(b.nombre, h)));
-    if (h === "Estudios" && total > 95) { let r = total; while (r > 0) { const c = r > 95 ? 50 : r; lista.push({ nombre: b.nombre, habilidad: h, min: c }); r -= c; } }
-    else lista.push({ nombre: b.nombre, habilidad: h, min: total });
-  });
-  if (quiere("almuerzo") && dormir > enHora(dia, "13:00")) lista.push({ nombre: "Almuerzo", min: 40 });
-  if (quiere("cena") && dormir > enHora(dia, "21:00")) lista.push({ nombre: "Cena", min: 40 });
-  habFaltan.filter((h) => h !== "Espiritual").forEach((h) => lista.push({ nombre: NOMBRE_HABITO[h], habilidad: h, min: HABITOS[h] }));
-  /* relleno: más estudio (y un rato de trabajo cada 2 módulos) para usar el día hasta la hora de dormir; lo que no entra se descarta solo */
-  const materia = ((p.bloques || []).find((b) => habDe(b.nombre, b.habilidad) === "Estudios") || {}).nombre || "Estudio";
-  if (p.rellenar !== false) for (let k = 0; k < 8; k++) { lista.push({ nombre: materia, habilidad: "Estudios", min: 75, relleno: true }); if (k % 2 === 1) lista.push({ nombre: "Trabajo Diario", habilidad: "Trabajo", min: 30, relleno: true }); }
-  const nuevos = [];
-  for (const b of lista) { const t = await crear(cx, { nombre: b.nombre, habilidad: habDe(b.nombre, b.habilidad), min: b.min, inicio: aISO(inicio), fin: aISO(inicio + b.min * M), estado: "Pendientes" }); if (b.relleno) t.relleno = true; nuevos.push(t); }
-  cx.prioridad = nuevos.filter((t) => !t.relleno).map((t) => t.id).concat(hab.map((t) => t.id), nuevos.filter((t) => t.relleno).map((t) => t.id));
-  /* comidas ancladas a su horario natural; hábitos al final si no se pidieron en otro lugar */
-  const sue = vivas(cx).find((t) => /sue[ñn]o/i.test(t.nombre) && conHora(t));
+    if (HABITOS[hb] && !DEPORTE.test(b.nombre) && !comidaDe(b.nombre)) { await ponerHabito(hb, b); continue; }
+    const total = Math.max(5, Math.round(+b.min || durDefecto(b.nombre, hb)));
+    if (hb === "Estudios" && total > 95) { const n = Math.ceil(total / 90); let r = total; for (let k = 0; k < n; k++) { const c = Math.round(r / (n - k)); await nuevo(b, c); r -= c; } }
+    else await nuevo(b, total);
+  }
+  if (quiere("almuerzo") && dormir > enHora(dia, "13:00") && inicio < enHora(dia, "15:00")) await nuevo({ nombre: "Almuerzo" }, 40);
+  if (quiere("cena") && dormir > enHora(dia, "21:00")) await nuevo({ nombre: "Cena" }, 40);
+  /* hábitos que no nombró: van después de lo que pidió */
+  for (const h of ["Espiritual", "Ejercicio", "Lectura", "Finanzas", "Marca Personal"]) if (!habCubierto(h) && !(p.sin || []).some((n) => norm(n) === norm(NOMBRE_HABITO[h]))) await ponerHabito(h, null);
+  /* relleno: estudio y trabajo intercalados hasta la hora de dormir, con las mismas restricciones que pidió para cada uno ("informática después del pádel") */
+  if (p.rellenar !== false) {
+    const plantilla = (h) => (p.bloques || []).find((b) => habDe(b.nombre, b.habilidad) === h) || (primero && habDe(primero.nombre, primero.habilidad) === h ? primero : null);
+    const est = plantilla("Estudios"), tra = plantilla("Trabajo");
+    const E = { nombre: est ? est.nombre : "Estudio", habilidad: "Estudios", despues_de: est && est.despues_de, relleno: true };
+    const T = { nombre: "Trabajo Diario", habilidad: "Trabajo", despues_de: tra && tra.despues_de, relleno: true };
+    for (let k = 0; k < 8; k++) { await nuevo(E, 75); if (k % 2 === 1) await nuevo(T, 30); }
+    for (let k = 0; k < 16; k++) await nuevo(T, 30);
+  }
+  cx.prioridad = orden.concat(relleno);
+  const sue = vivas(cx).find((t) => /sue[ñn]o/i.test(t.nombre) && conHora(t) && duracion(t) >= 180);
   if (sue && !sue.hecho) cambiar(cx, sue, { inicio: aISO(dormir), fin: aISO(dormir + 420 * M), min: 420 });
   sanear(cx);
   reordenar(cx, inicio, dormir);
+  if (cx.primero) { const t = vivas(cx).find((x) => x.id === cx.primero); if (t && conHora(t) && ms(t.inicio) <= ahora + 10 * M) { cambiar(cx, t, { estado: "En progreso" }); cx.anclados.add(t.id); cx.log.push("▶️ " + t.nombre + " " + hm(ms(t.inicio)) + "–" + hm(ms(t.fin))); } }
   await guardar(cx);
   return cx;
 }
@@ -590,12 +829,14 @@ function prompt(hoy, ahora, tareasHoy, totales, texto, hayAudio, fechaReal, prox
     "CAMPOS (todos opcionales):",
     "- hecho: lo que YA hizo (verbo en pasado: 'terminé', 'estuve', 'hice', 'recién termino'), en ORDEN CRONOLÓGICO, un ítem por actividad: {nombre, habilidad, min, desde, hasta, detalle}. min = minutos que dijo (1 hora y cuarto = 75). desde/hasta = horas 'HH:MM' SOLO si las dijo ('de 9 a 10:30' -> desde '09:00', hasta '10:30'; '(ahora)' o 'recién' en el último = no pongas hasta). Si dice 'terminé X' sin minutos ni horas, dejá min en null (el sistema usa desde cuándo arrancó). Si dice que en el medio estuvo dando vueltas sin decir cuánto, agregá {nombre:'Tiempo muerto'} en su lugar del orden, sin min. detalle = lo que dijo, literal y breve (ej. 'programé historias, contesté consultas, cálculos de ventas').",
     "- Si enumera varias cosas que hizo hasta ahora sin horas ('hice así: módulo de 1h15, cené, módulo de 1h30, recién termino'), ponelas en hecho en ese orden con sus minutos y SIN desde/hasta: el sistema las encadena hacia atrás desde ahora, así quedan bien en la línea de tiempo.",
-    "- ahora: lo que empieza ahora o en unos minutos: {nombre, habilidad, min, en}. en = minutos hasta que arranca ('en 5' -> 5, 'descanso 5 y vuelvo' -> 5, 'ya arranqué' -> 0). min = duración si la dijo ('de 1 hora y cuarto' -> 75), si no null.",
+    "- ahora: lo que empieza ahora o en unos minutos: {nombre, habilidad, min, en, detalle}. 'a full' o sin duración -> min null (el sistema lo estira hasta lo próximo que tenga que hacer). en = minutos hasta que arranca ('en 5' -> 5, 'descanso 5 y vuelvo' -> 5, 'ya arranqué' -> 0). min = duración si la dijo ('de 1 hora y cuarto' -> 75), si no null.",
     "- 'Ahora hago X y en N minutos Y' o 'después, en N minutos, Y' = X dura N minutos (ahora.min = N) y Y va en despues.",
-    "- despues: lo que dice que hace después, EN ORDEN: [{nombre, habilidad, min}]. 'estudiar informática full' -> [{nombre:'Estudio Informática', min:null}].",
+    "- despues: lo que dice que hace después, EN ORDEN: [{nombre, habilidad, min, antes, despues_de}]. 'estudiar informática full' -> [{nombre:'Estudio Informática', min:null}]. 'y después hábitos' -> {nombre:'Hábitos'} en ese lugar (el sistema pone meditar, lectura, inversiones y marca personal).",
+    "- RESTRICCIONES (en despues, en ahora y en planificar.bloques): antes = 'HH:MM' o nombre de algo fijo ('el gimnasio antes de las 12' -> antes:'12:00'; 'antes de la llamada' -> antes:'Llamada con Cliengo'); despues_de = 'HH:MM' o nombre de algo fijo o de una comida ('informática después del pádel' -> despues_de:'Pádel'; 'después de almorzar' -> despues_de:'Almuerzo'; 'a la tarde' -> despues_de:'14:00'; 'a la noche' -> despues_de:'20:00'). El sistema las respeta siempre. La siesta no hace falta: va sola justo después del almuerzo.",
+    "- ACTIVIDADES CON SALIDA: 'a las 17:20 me tengo que ir al pádel' / 'a las 15 salgo para la facu' = tres fijos: Traslado a <lugar> desde esa hora (30 min si no dice), la actividad cuando llega (pádel/fútbol/partido 90 min, gimnasio 90, clase o consulta lo que diga, si no 90) y Traslado a casa (30 min). Nunca omitas la actividad. Llamadas y reuniones: fijo con su hora (60 min si no dice la duración).",
     "- fijos: cosas con hora fija nuevas o cambiadas: [{nombre, habilidad, fecha (AAAA-MM-DD, por defecto hoy), desde 'HH:MM', hasta 'HH:MM' o min, nota}]. Ej. 'me voy al gimnasio a las 11:30' -> {nombre:'Ejercicio', habilidad:'Ejercicio', desde:'11:30', min:90}; 'a las 15:20 salgo para la facu' -> {nombre:'Traslado a la facultad', desde:'15:20', min:40}; 'el lunes tengo parcial de física en el aula 14' -> {nombre:'Parcial Física', fecha:..., desde:'08:00', min:120, nota:'Aula 14'} (si no da la hora, preguntala en respuesta).",
     "- no_hace: nombres de tareas de la agenda de hoy que dice que NO va a hacer hoy (ej. 'no voy al gimnasio' -> ['Ejercicio']).",
-    "- planificar: SOLO si pide armar/organizar/planificar un día (o 'reorganizame el día', 'acomodame todo'): {fecha, despertar 'HH:MM' (def. 08:00), dormir 'HH:MM' (def. 00:00), fijos:[...], bloques:[{nombre, habilidad, min}] EN EL ORDEN en que conviene hacerlos, sin, nota, rellenar (true por defecto: el sistema llena el tiempo libre con más estudio y trabajo cada 2 módulos; false si pide un día liviano)}. Pensalo como un planificador experto: priorizá la materia del parcial más cercano; bloques de estudio de 50-95 min intercalados con trabajo; si pide trabajo mínimo, poné solo lo esencial (WhatsApp/consultas 20-30, historias 20, programar videos 30) repartido cada 1-2 horas entre estudio; incluí ejercicio si va al gimnasio (90 min salvo que diga otra cosa, como fijo si da hora); si va a la facultad, traslados de ~40 min (como fijos). NO pongas comidas ni hábitos salvo que dé horas: el sistema los agrega solo. sin = hábitos que dice que no hace ese día. Para 'hoy' planificá solo desde AHORA.",
+    "- planificar: si pide armar/organizar/estructurar/planificar un día ('cómo estructuramos el día', 'reorganizame el día', 'acomodame todo'): {fecha, despertar 'HH:MM' (def. 08:00), dormir 'HH:MM' (def. 00:00), fijos:[...], bloques:[{nombre, habilidad, min, antes, despues_de}] EN EL ORDEN en que los dijo o en que conviene hacerlos (incluí 'Hábitos', 'Siesta', 'Ejercicio' si los nombra, con sus restricciones), sin, nota, rellenar (true por defecto: el sistema llena el tiempo libre con más estudio y trabajo cada 2 módulos; false si pide un día liviano)}. Pensalo como un planificador experto: priorizá la materia del parcial más cercano; bloques de estudio de 50-95 min intercalados con trabajo; si pide trabajo mínimo, poné solo lo esencial (WhatsApp/consultas 20-30, historias 20, programar videos 30) repartido cada 1-2 horas entre estudio; incluí ejercicio si va al gimnasio (90 min salvo que diga otra cosa, como fijo si da hora); si va a la facultad, traslados de ~40 min (como fijos). NO pongas comidas ni hábitos que no nombró: el sistema los agrega solo y los ubica (almuerzo y cena a su hora, siesta después de almorzar, 5-10 min de pausa entre bloques). sin = hábitos que dice que no hace ese día. Para 'hoy' planificá solo desde AHORA: lo que hace ahora va en 'ahora' (no en bloques) y lo que ya hizo en 'hecho'. Lo que hizo AYER va en hecho con fecha de ayer, nunca sin fecha.",
     "- corregir: si dice que algo YA registrado duró otra cosa ('el módulo era de 75, no de 50'): [{nombre, habilidad, min, desde, hasta}] con los minutos correctos y, si la dice, la hora en que arrancó (desde) o terminó (hasta). NO lo pongas también en hecho.",
     "- Si dice que va a hacer algo que interrumpe lo que está 'En progreso' (ej. 'ahora voy a cenar'), poné eso en 'ahora' y, si lo que estaba en progreso lo terminó o lo cortó, ponelo en hecho sin min (el sistema mide desde que arrancó). 'Después sigo estudiando' -> despues: [{nombre:'Estudio <Materia de lo que venía estudiando>'}].",
     "- fin_del_dia: true si dice que después de lo que hace ahora se va a dormir, que corta por hoy o que no hace nada más ('hago esto y me voy a dormir', 'hasta acá por hoy'). dormir: 'HH:MM' si dice a qué hora se acuesta. El sistema saca lo pendiente y deja los hábitos no hechos para penalizar. Si cuenta que ya comió algo (merienda, cena) ponelo en hecho.",
@@ -611,6 +852,8 @@ function prompt(hoy, ahora, tareasHoy, totales, texto, hayAudio, fechaReal, prox
     "'ahora almuerzo, a las 15:20 salgo para la facu, consulta de física a las 16, vuelvo y estudio informática full. No voy al gimnasio' -> {\"ahora\":{\"nombre\":\"Almuerzo\",\"min\":30,\"en\":0},\"fijos\":[{\"nombre\":\"Traslado a la facultad\",\"desde\":\"15:20\",\"hasta\":\"16:00\"},{\"nombre\":\"Consulta Física\",\"habilidad\":\"Estudios\",\"desde\":\"16:00\",\"hasta\":\"17:30\"},{\"nombre\":\"Traslado a casa\",\"desde\":\"17:30\",\"min\":40}],\"despues\":[{\"nombre\":\"Estudio Informática\",\"habilidad\":\"Estudios\"}],\"no_hace\":[\"Ejercicio\"]}",
     "Corrección larga con horas (lo que dice reemplaza lo que había): 'no, el trabajo de 6 a 6:30 no existió; física terminó 5:45, es el módulo de 4 a 5:45; de 5:45 a 7 social con mi primo; de 7 a 8:30 pádel; la cena borrala; 8:30 a 9 me bañé; 9 a 10:45 cené y preparé la compu; marca personal no la hice; recién 10 min de trabajo; ahora un módulo de física' -> {\"borrar\":[{\"nombre\":\"Trabajo Diario\",\"hora\":\"18:00\"},{\"nombre\":\"Cena\",\"hora\":\"19:00\"},{\"nombre\":\"Marca Personal\",\"hora\":\"20:30\"}],\"hecho\":[{\"nombre\":\"Estudio Física\",\"habilidad\":\"Estudios\",\"desde\":\"16:00\",\"hasta\":\"17:45\"},{\"nombre\":\"Social: con mi primo\",\"desde\":\"17:45\",\"hasta\":\"19:00\"},{\"nombre\":\"Social: pádel con mi primo\",\"desde\":\"19:00\",\"hasta\":\"20:30\"},{\"nombre\":\"Ducha\",\"desde\":\"20:30\",\"hasta\":\"21:00\"},{\"nombre\":\"Cena\",\"desde\":\"21:00\",\"hasta\":\"22:45\",\"detalle\":\"cené y preparé la compu\"},{\"nombre\":\"Trabajo Diario\",\"habilidad\":\"Trabajo\",\"min\":10}],\"ahora\":{\"nombre\":\"Estudio Física\",\"habilidad\":\"Estudios\",\"min\":75,\"en\":0}}. Usá SIEMPRE horas de 24 h para la tarde/noche ('6' de la tarde = 18:00).",
     "'agendame el jueves 10/12 18hs consulta de organizaciones y haceme acordar ese día a las 15hs de preguntarle al profe por mi regularidad' -> {\"fijos\":[{\"nombre\":\"Consulta Organizaciones\",\"habilidad\":\"Estudios\",\"fecha\":\"2026-12-10\",\"desde\":\"18:00\",\"min\":90}],\"recordatorios\":[{\"fecha\":\"2026-12-10\",\"hora\":\"15:00\",\"titulo\":\"Regularidad Organizaciones\",\"mensaje\":\"Manu, hoy a las 18 tenés la consulta de Organizaciones. Acordate de preguntarle al profe por tu condición de regularidad.\"}],\"respuesta\":\"Agendado.\"}",
+    "'cómo estructuramos el día? ya estoy en casa, ya rendí física. Tengo que ir al gimnasio antes de las 12, 15:30 llamada con Cliengo y a las 17:20 me tengo que ir al pádel. Siesta de 20 minutos y después del pádel informática. Ahora me pongo con el negocio, redes sociales a full, y después hábitos' -> {\"ahora\":{\"nombre\":\"Trabajo Diario\",\"habilidad\":\"Trabajo\",\"min\":null,\"en\":0,\"detalle\":\"redes sociales\"},\"planificar\":{\"fijos\":[{\"nombre\":\"Llamada con Cliengo\",\"habilidad\":\"Trabajo\",\"desde\":\"15:30\",\"min\":60},{\"nombre\":\"Traslado a pádel\",\"desde\":\"17:20\",\"min\":30},{\"nombre\":\"Pádel\",\"habilidad\":\"Ejercicio\",\"desde\":\"17:50\",\"min\":90},{\"nombre\":\"Traslado a casa\",\"desde\":\"19:20\",\"min\":30}],\"bloques\":[{\"nombre\":\"Hábitos\"},{\"nombre\":\"Ejercicio\",\"habilidad\":\"Ejercicio\",\"min\":90,\"antes\":\"12:00\"},{\"nombre\":\"Siesta\",\"habilidad\":\"Sueño\",\"min\":20},{\"nombre\":\"Estudio Informática\",\"habilidad\":\"Estudios\",\"despues_de\":\"Pádel\"}]},\"respuesta\":\"Listo, te armé el día.\"}",
+    "'ayer anduve 3 horas en bici, me lo anotás' -> {\"hecho\":[{\"nombre\":\"Ejercicio\",\"habilidad\":\"Ejercicio\",\"min\":180,\"detalle\":\"bicicleta\",\"fecha\":\"<fecha de ayer>\"}]}",
     "'dormí la siesta, media hora' -> {\"hecho\":[{\"nombre\":\"Siesta\",\"habilidad\":\"Sueño\",\"min\":30}]}",
     "FORMATO: {\"transcripcion\":\"\",\"hecho\":[],\"ahora\":null,\"despues\":[],\"fijos\":[],\"no_hace\":[],\"planificar\":null,\"corregir\":[],\"borrar\":[],\"fin_del_dia\":false,\"dormir\":null,\"estado\":[],\"recordatorios\":[],\"respuesta\":\"\"}"
   ].join("\n");
@@ -709,16 +952,21 @@ async function crearRecordatorios(env, items, hoy, ahoraMs) {
     const cuando = diaSemana(fecha) + " " + fecha.slice(8) + "/" + fecha.slice(5, 7) + " a las " + hm(s);
     if (isNaN(s) || s <= ahoraMs) { out.push("⚠️ El recordatorio del " + cuando + " ya quedó en el pasado, no lo agendé."); continue; }
     const nota = "[recordatorio] " + String(it.mensaje).trim();
-    const ya = (await tareasDesde(env, fecha, fecha, true)).some((t) => /^\[recordatorio\]/.test(t.desc || "") && t.inicio && ms(t.inicio) === s && t.desc === nota);
-    if (!ya) await notion(env, "pages", "POST", { parent: { database_id: DB }, properties: propsDe({ nombre: "🔔 " + (it.titulo || "Recordatorio"), habilidad: "", inicio: aISO(s), fin: aISO(s + 5 * M), min: 5, estado: "Pendientes", evento: true, nota }) });
+    const ya = (await recordatorios(env)).some((t) => t.fin && ms(t.fin) === s && t.desc === nota);
+    /* sin Fecha Inicio: así no aparece en la agenda ni en las vistas de hoy; la hora del mensaje va en Fecha Fin */
+    if (!ya) await notion(env, "pages", "POST", { parent: { database_id: DB }, properties: propsDe({ nombre: "🔔 " + (it.titulo || "Recordatorio"), habilidad: "", fin: aISO(s), estado: "Pendientes", evento: true, nota }) });
     out.push("🔔 Listo: el " + cuando + " te mando el mensaje.");
   }
   return out;
 }
+async function recordatorios(env) {
+  const j = await notion(env, "databases/" + DB + "/query", "POST", { page_size: 100, filter: { property: "Descripción", rich_text: { starts_with: "[recordatorio]" } } });
+  return j.results.map(leerTarea).map((t) => Object.assign(t, { cuando: t.fin && t.fin.length > 10 ? t.fin : t.inicio }));
+}
 async function enviarRecordatorios(env) {
-  const ahora = Date.now(), f = fechaAR(new Date(ahora));
-  const ts = await tareasDesde(env, sumarDias(f, -1), sumarDias(f, 1), true);
-  for (const t of ts.filter((x) => /^\[recordatorio\]/.test(x.desc || "") && x.inicio && x.inicio.length > 10 && ms(x.inicio) <= ahora && ahora - ms(x.inicio) < 36 * 3600e3).sort((a, b) => ms(a.inicio) - ms(b.inicio))) {
+  const ahora = Date.now();
+  const ts = await recordatorios(env);
+  for (const t of ts.filter((x) => x.cuando && x.cuando.length > 10 && ms(x.cuando) <= ahora && ahora - ms(x.cuando) < 36 * 3600e3).sort((a, b) => ms(a.cuando) - ms(b.cuando))) {
     const r = await decir(env, env.ALLOWED_CHAT_ID, "🔔 " + t.desc.replace(/^\[recordatorio\]\s*/, ""), false);
     if (r && r.ok) await notion(env, "pages/" + t.id, "PATCH", { archived: true });
   }
@@ -772,34 +1020,49 @@ async function procesar(env, msg) {
     if (r.respuesta) out += r.respuesta + "\n";
 
     let cxFinal = cx, planOtroDia = null;
+    /* lo que cuenta de otro día (ayer, anteayer): se registra en ese día, nunca en hoy */
+    const deOtro = (x) => x && x.fecha && /^\d{4}-\d{2}-\d{2}$/.test(x.fecha) && x.fecha !== hoy;
+    const otros = {};
+    ["hecho", "corregir", "borrar"].forEach((k) => (r[k] || []).filter(deOtro).forEach((x) => { (otros[x.fecha] = otros[x.fecha] || { hecho: [], corregir: [], borrar: [] })[k].push(x); }));
+    r.hecho = (r.hecho || []).filter((x) => !deOtro(x)); r.corregir = (r.corregir || []).filter((x) => !deOtro(x)); r.borrar = (r.borrar || []).filter((x) => !deOtro(x));
+    for (const f of Object.keys(otros)) {
+      const c2 = await cargarDia(env, f);
+      c2.otroDia = true;
+      procesarBorrar(c2, otros[f].borrar);
+      procesarCorregir(c2, otros[f].corregir);
+      await procesarHecho(c2, otros[f].hecho, Math.min(ahoraMs, enHora(f, "04:59") + 24 * 3600e3));
+      sanear(c2);
+      await guardar(c2);
+      if (c2.log.length) cx.log.push("📅 " + diaSemana(f) + " " + f.slice(8) + "/" + f.slice(5, 7) + ":\n" + c2.log.join("\n"));
+    }
     if (r.planificar && (!r.planificar.fecha || r.planificar.fecha === hoy)) {
-      /* primero registra lo hecho, después arma el resto de hoy */
-      await procesarHecho(cx, r.hecho, ahoraMs);
-      cerrarViejos(cx, ahoraMs);
-      await procesarAhora(cx, r.ahora, ahoraMs);
-      await marcarHuecos(cx, ahoraMs);
-      await guardar(cx);
-      const desde = Math.max(ahoraMs, ...vivas(cx).filter((t) => t.estado === "En progreso" && conHora(t)).map((t) => ms(t.fin)));
-      cxFinal = await planificarDia(env, Object.assign({}, r.planificar, { fecha: hoy }), hoy, desde);
-      cxFinal.log = cx.log.concat(cxFinal.log);
-    } else {
-      /* lo que cuenta de otro día (ayer, anteayer): se registra en ese día */
-      const deOtro = (x) => x && x.fecha && /^\d{4}-\d{2}-\d{2}$/.test(x.fecha) && x.fecha !== hoy;
-      const otros = {};
-      ["hecho", "corregir", "borrar"].forEach((k) => (r[k] || []).filter(deOtro).forEach((x) => { (otros[x.fecha] = otros[x.fecha] || { hecho: [], corregir: [], borrar: [] })[k].push(x); }));
-      r.hecho = (r.hecho || []).filter((x) => !deOtro(x)); r.corregir = (r.corregir || []).filter((x) => !deOtro(x)); r.borrar = (r.borrar || []).filter((x) => !deOtro(x));
-      for (const f of Object.keys(otros)) {
-        const c2 = await cargarDia(env, f);
-        procesarBorrar(c2, otros[f].borrar);
-        procesarCorregir(c2, otros[f].corregir);
-        await procesarHecho(c2, otros[f].hecho, Math.min(ahoraMs, enHora(f, "04:59") + 24 * 3600e3));
-        await guardar(c2);
-        if (c2.log.length) cx.log.push("📅 " + diaSemana(f) + " " + f.slice(8) + "/" + f.slice(5, 7) + ":\n" + c2.log.join("\n"));
-      }
+      /* primero registra lo hecho, después arma el resto de hoy con todo lo que dijo */
       procesarBorrar(cx, r.borrar);
       procesarCorregir(cx, r.corregir);
       await procesarHecho(cx, r.hecho, ahoraMs);
       cerrarViejos(cx, ahoraMs);
+      asumirComidas(cx, ahoraMs, r.ahora);
+      const pl = Object.assign({}, r.planificar, { fecha: hoy });
+      pl.fijos = (pl.fijos || []).concat((r.fijos || []).filter((f) => !f.fecha || f.fecha === hoy));
+      await procesarFijos(cx, (r.fijos || []).filter((f) => f.fecha && f.fecha !== hoy));
+      pl.bloques = (pl.bloques || []).concat(r.despues || []);
+      pl.sin = (pl.sin || []).concat(r.no_hace || []);
+      let primero = null;
+      if (r.ahora && r.ahora.nombre && !(r.ahora.min > 0) && (+r.ahora.en || 0) <= 10) {
+        primero = r.ahora;
+        vivas(cx).forEach((t) => { if (t.estado === "En progreso" && !t.usado) cambiar(cx, t, { estado: "Pendientes" }); });
+      } else { await procesarFijos(cx, pl.fijos); await procesarAhora(cx, r.ahora, ahoraMs); }
+      await marcarHuecos(cx, ahoraMs);
+      await guardar(cx);
+      const desde = primero ? ahoraMs : Math.max(ahoraMs, ...vivas(cx).filter((t) => t.estado === "En progreso" && conHora(t)).map((t) => ms(t.fin)));
+      cxFinal = await planificarDia(env, pl, hoy, desde, primero);
+      cxFinal.log = cx.log.concat(cxFinal.log);
+    } else {
+      procesarBorrar(cx, r.borrar);
+      procesarCorregir(cx, r.corregir);
+      await procesarHecho(cx, r.hecho, ahoraMs);
+      cerrarViejos(cx, ahoraMs);
+      asumirComidas(cx, ahoraMs, r.ahora);
       await procesarFijos(cx, r.fijos);
       procesarNoHace(cx, r.no_hace);
       await procesarAhora(cx, r.ahora, ahoraMs);
@@ -833,7 +1096,7 @@ async function procesar(env, msg) {
     if (recs.length) out += "\n" + recs.join("\n") + "\n";
     if (cxFinal.sinTiempo) out += "\n⏳ No entra hoy (queda para mañana): " + Object.keys(cxFinal.sinTiempo).map((k) => k + " " + cxFinal.sinTiempo[k] + " min").join(", ") + "\n";
     if (cxFinal.quitados.length) out += "\n⚠️ No entra hoy: " + cxFinal.quitados.join(", ") + "\n";
-    const ag = agendaTexto(cxFinal, ahoraMs, 8);
+    const ag = agendaTexto(cxFinal, ahoraMs, cxFinal.planificando ? 30 : 8);
     if (ag && !soloAgenda) out += "\n📋 Lo que sigue:\n" + ag + "\n";
     if (planOtroDia) out += "\n🗓️ " + diaSemana(planOtroDia.dia) + " " + planOtroDia.dia.slice(8) + "/" + planOtroDia.dia.slice(5, 7) + ":\n" + agendaTexto(planOtroDia, 0, 30) + "\n";
     if (r.fin_del_dia && !cxFinal.planificando) {
@@ -875,16 +1138,16 @@ async function penalizarDia(env, fecha) {
     if (enCurso) { try { await notion(env, "pages/" + enCurso.id, "PATCH", { properties: propsDe({ estado: "Hecho" }) }); } catch (e) {} enCurso.hecho = true; }
     if (mias.some((t) => t.hecho)) {
       /* las copias pendientes sobrantes se van (y si alguna quedó penalizada por error, deja de contar) */
-      for (const t of mias.filter((x) => !x.hecho)) { try { await notion(env, "pages/" + t.id, "PATCH", { archived: true }); } catch (e) {} }
+      for (const t of mias.filter((x) => !x.hecho && !x.evento)) { try { await notion(env, "pages/" + t.id, "PATCH", { archived: true }); } catch (e) {} }
       continue;
     }
-    const yaPen = mias.find((t) => t.pen), pend = mias.find((t) => !t.pen);
+    const yaPen = mias.find((t) => t.pen && !t.evento), pend = mias.find((t) => !t.pen && !t.evento);
     const min = yaPen ? (yaPen.perdidos ? yaPen.perdidos / 3 : yaPen.min || HABITOS[h]) : pend && pend.min ? pend.min : HABITOS[h], perdidos = yaPen && yaPen.perdidos ? yaPen.perdidos : min * 3;
     try {
       if (yaPen) { if (!yaPen.perdidos) await notion(env, "pages/" + yaPen.id, "PATCH", { properties: { "Puntos perdidos": { number: perdidos } } }); }
       else if (pend) await notion(env, "pages/" + pend.id, "PATCH", { properties: { "Penalizado": { checkbox: true }, "Puntos perdidos": { number: perdidos } } });
       else await notion(env, "pages", "POST", { parent: { database_id: DB }, properties: Object.assign(propsDe({ nombre: NOMBRE_HABITO[h], habilidad: h, min: min, inicio: fecha, fin: fecha, estado: "Pendientes", perdidos: perdidos }), { "Penalizado": { checkbox: true } }) });
-      for (const t of mias.filter((x) => x !== yaPen && x !== pend && !x.pen)) { try { await notion(env, "pages/" + t.id, "PATCH", { archived: true }); } catch (e) {} }
+      for (const t of mias.filter((x) => x !== yaPen && x !== pend && !x.pen && !x.evento)) { try { await notion(env, "pages/" + t.id, "PATCH", { archived: true }); } catch (e) {} }
       n++; pts += perdidos; lista.push(NOMBRE_HABITO[h] + " (-" + perdidos + " " + h + ")");
     } catch (e) {}
   }
@@ -901,7 +1164,7 @@ async function asegurarHabitos(env, desdeFecha, dias) {
     const ocupado = [];
     ts.forEach((t) => { if (t.inicio.length > 10 && t.fin && t.fin.length > 10) ocupado.push([mm(t.inicio.slice(11, 16)), mm(t.fin.slice(11, 16))]); });
     for (const h of Object.keys(HABITOS)) {
-      if (ts.some((t) => t.habilidad === h || (d === fechaAR(new Date()) && false))) continue;
+      if (ts.some((t) => (esHabito(t) && t.habilidad === h) || (t.habilidad === h && (t.hecho || t.pen)))) continue;
       /* sin hora: el bot los ubica en el día cuando arma u ordena la agenda */
       await notion(env, "pages", "POST", { parent: { database_id: DB }, properties: propsDe({ nombre: NOMBRE_HABITO[h], habilidad: h, min: HABITOS[h], inicio: d, fin: d, estado: "Pendientes" }) });
       creados++;
@@ -928,8 +1191,10 @@ async function horasPorActividad(env, desde, hasta) {
   Object.keys(porDia).forEach((d) => {
     const iv = ts.filter((t) => diaDe(t) === d && conHora(t) && !(t.habilidad === "Sueño" && (t.min || 0) >= 180)).map((t) => [ms(t.inicio), Math.min(ms(t.fin), Date.now())]).filter((x) => x[1] > x[0]).sort((a, b) => a[0] - b[0]);
     let cur = iv.length ? iv[0][1] : 0, h = 0;
-    iv.slice(1).forEach(([a, b]) => { const g = (a - cur) / 60e3; if (g >= 3 && g <= 30) h += g; cur = Math.max(cur, b); });
+    let pz = 0;
+    iv.slice(1).forEach(([a, b]) => { const g = (a - cur) / 60e3; if (g > 10 && g <= 30) h += g; else if (g >= 1 && g <= 10) pz += g; cur = Math.max(cur, b); });
     if (h) { huecos[d] = Math.round(h); porDia[d]["Huecos entre bloques"] = Math.round(h); tot["Huecos entre bloques"] = (tot["Huecos entre bloques"] || 0) + Math.round(h); }
+    if (pz) { porDia[d]["Pausas cortas"] = Math.round(pz); tot["Pausas cortas"] = (tot["Pausas cortas"] || 0) + Math.round(pz); }
   });
   return { tot, materias, porDia, noches, siestas, huecos, dias: Object.keys(porDia).sort() };
 }
@@ -966,7 +1231,7 @@ async function resumenSemanal(env) {
   const ts = await tareasDesde(env, desde, sumarDias(hoy, 1));
   const pen = ts.filter((t) => t.pen && diaDe(t) >= desde && diaDe(t) <= hoy);
   const totP = pen.reduce((a, t) => a + (t.perdidos || 0), 0);
-  const orden = ["Estudios", "Trabajo", "Lectura", "Espiritual", "Finanzas", "Marca Personal", "Ejercicio", "Social", "Comidas", "Traslados", "Compras y trámites", "Tiempo muerto", "Huecos entre bloques", "Sin registrar", "Otros"];
+  const orden = ["Estudios", "Trabajo", "Lectura", "Espiritual", "Finanzas", "Marca Personal", "Ejercicio", "Social", "Comidas", "Traslados", "Compras y trámites", "Tiempo muerto", "Huecos entre bloques", "Pausas cortas", "Sin registrar", "Otros"];
   const nombre = { Espiritual: "Meditar", Finanzas: "Inversiones" };
   const n = H.dias.length || 1;
   let txt = "📊 Semana " + desde.slice(8) + "/" + desde.slice(5, 7) + " al " + hoy.slice(8) + "/" + hoy.slice(5, 7) + " (" + H.dias.length + " días con registro)\n\n⏱️ Horas por actividad (total · promedio por día):\n";

@@ -6,6 +6,7 @@ let DB = [], nid = 1, Q = [], sent = [];
 const page = (p) => { const pr = JSON.parse(JSON.stringify(p.props)); if (pr.Nombre) pr.Nombre.title.forEach((x) => (x.plain_text = x.text.content)); if (pr["Descripción"]) pr["Descripción"].rich_text.forEach((x) => (x.plain_text = x.text.content)); return { id: p.id, properties: pr }; };
 globalThis.fetch = async (u, o) => {
   u = String(u); const J = (x) => new Response(JSON.stringify(x)); const body = o && o.body ? JSON.parse(o.body) : null;
+  if (u.endsWith("/query") && body.filter.property === "Descripción") { const sw = body.filter.rich_text.starts_with; return J({ results: DB.filter((p) => !p.archived && p.props["Descripción"] && p.props["Descripción"].rich_text.map((x) => x.text.content).join("").startsWith(sw)).map(page), has_more: false }); }
   if (u.endsWith("/query")) { const f = body.filter.and, d1 = f[0].date.on_or_after, d2 = f[1].date.on_or_before; return J({ results: DB.filter((p) => !p.archived && p.props["Fecha Inicio"] && (() => { const d = p.props["Fecha Inicio"].date.start.slice(0, 10); return d >= d1 && d <= d2; })()).map(page), has_more: false }); }
   if (u.endsWith("/v1/pages") && o.method === "POST") { const p = { id: "p" + nid++, props: body.properties }; DB.push(p); return J({ id: p.id }); }
   if (u.includes("/v1/pages/") && o.method === "PATCH") { const p = DB.find((x) => x.id === u.split("/pages/")[1]); if (body.archived) p.archived = true; else Object.assign(p.props, body.properties); return J({}); }
@@ -19,7 +20,7 @@ const env = { TELEGRAM_TOKEN: "T", NOTION_TOKEN: "N", GEMINI_KEY: "G", WEBHOOK_S
 const HAB = { "302dd23d-90e3-80ce-ba48-e8c2769cee44": "Estudios", "30edd23d-90e3-8043-b189-dcbda6a3d20f": "Trabajo", "302dd23d-90e3-80e3-99dc-f4ce6e8dbda8": "Lectura", "3cddd23d-90e3-8086-a032-c446ac8ab3fe": "Sueño", "302dd23d-90e3-8002-83b7-cfab600d68fa": "Ejercicio", "302dd23d-90e3-80f5-a84c-c2eb30e389ab": "Finanzas", "302dd23d-90e3-80d0-ae73-edf8d5d8f0a8": "Espiritual", "3b8dd23d-90e3-8044-a8be-d753d9a28e26": "Marca Personal" };
 async function msg(dia, hora, gem) { NOW = RealDate.parse(dia + "T" + hora + ":00-03:00"); Q.push(gem); sent = []; await W.fetch(new Request("https://x/telegram", { method: "POST", headers: { "X-Telegram-Bot-Api-Secret-Token": "S" }, body: JSON.stringify({ message: { chat: { id: 1 }, date: NOW / 1000, text: "x" } }) }), env, { waitUntil() {} }); return sent.join("\n"); }
 async function cron(dia, hora, c) { NOW = RealDate.parse(dia + "T" + hora + ":00-03:00"); sent = []; let p; await W.scheduled({ cron: c }, env, { waitUntil(x) { p = x; } }); await p; return sent.join("\n"); }
-const rows = () => DB.filter((p) => !p.archived).map((p) => ({ n: p.props.Nombre.title[0].text.content, e: p.props.Estado ? p.props.Estado.status.name : "", m: p.props["Duración (min)"] ? p.props["Duración (min)"].number : 0, i: p.props["Fecha Inicio"].date.start, f: p.props["Fecha Fin"] ? p.props["Fecha Fin"].date.start : "", h: p.props.Habilidad && p.props.Habilidad.relation[0] ? HAB[p.props.Habilidad.relation[0].id] : "", pen: p.props.Penalizado && p.props.Penalizado.checkbox }));
+const rows = () => DB.filter((p) => !p.archived).map((p) => ({ n: p.props.Nombre.title[0].text.content, e: p.props.Estado ? p.props.Estado.status.name : "", m: p.props["Duración (min)"] ? p.props["Duración (min)"].number : 0, i: p.props["Fecha Inicio"] ? p.props["Fecha Inicio"].date.start : "", f: p.props["Fecha Fin"] ? p.props["Fecha Fin"].date.start : "", h: p.props.Habilidad && p.props.Habilidad.relation[0] ? HAB[p.props.Habilidad.relation[0].id] : "", pen: p.props.Penalizado && p.props.Penalizado.checkbox }));
 let fallas = 0;
 function check(nombre, cond, extra) { if (!cond) { fallas++; console.log("  ❌ " + nombre + (extra ? " → " + extra : "")); } else console.log("  ✅ " + nombre); }
 function sinSuperposiciones() {
@@ -182,7 +183,8 @@ check("confirma el recordatorio", /el jueves 10\/12 a las 15:00 te mando el mens
 check("la confirmación no trae 'Lo que sigue'", !/Lo que sigue/.test(conf), conf);
 check("la consulta quedó el jueves 18:00", buscar("Consulta Organizaciones").some((r) => hora(r.i) === "18:00" && r.i.slice(0, 10) === "2026-12-10"));
 await msg("2026-12-08", "20:28", { fijos: [{ nombre: "Consulta Organizaciones", habilidad: "Estudios", fecha: "2026-12-10", desde: "18:00", min: 90 }], recordatorios: [{ fecha: "2026-12-10", hora: "15:00", titulo: "Regularidad Organizaciones", mensaje: MSG }], respuesta: "Agendado." });
-check("repetir el mensaje no duplica el recordatorio", rows().filter((r) => /Regularidad/.test(r.n)).length === 1);
+check("repetir el mensaje no duplica el recordatorio", DB.filter((p) => !p.archived && /Regularidad/.test(p.props.Nombre.title[0].text.content)).length === 1);
+check("el recordatorio no tiene Fecha Inicio (no aparece en la agenda de hoy)", DB.filter((p) => /Regularidad/.test(p.props.Nombre.title[0].text.content)).every((p) => !p.props["Fecha Inicio"]));
 check("el recordatorio no cuenta como tarea del día", (await cron("2026-12-09", "15:00", "*/5 * * * *")) === "");
 const r15 = await cron("2026-12-10", "15:00", "*/5 * * * *");
 check("a las 15:00 manda solo el mensaje personalizado", r15 === "🔔 " + MSG, r15);
@@ -190,6 +192,114 @@ check("sin 'Lo que sigue' ni lista en el recordatorio", !/Lo que sigue|\d\d:\d\d
 check("no lo manda dos veces", (await cron("2026-12-10", "15:05", "*/5 * * * *")) === "");
 await msg("2026-12-10", "16:00", { recordatorios: [{ fecha: "2026-12-10", hora: "10:00", mensaje: "viejo" }], respuesta: "Ok." });
 check("un recordatorio en el pasado se avisa y no se agenda", /ya quedó en el pasado/.test(sent.join("\n")) && !rows().some((r) => /Recordatorio/.test(r.n)));
+
+/* ---------- Planificación integral (caso real del 09/12 y variantes) ---------- */
+const T9 = "2026-12-09", T8 = "2026-12-08";
+const ms_ = (s) => RealDate.parse(s);
+const dia9 = () => rows().filter((r) => r.i.length > 10 && r.i.slice(0, 10) >= T9 && !/🔔/.test(r.n)).sort((a, b) => (ms_(a.i) - ms_(b.i)));
+const uno = (n) => dia9().find((r) => r.n === n);
+const hrs = (r) => r ? hora(r.i) + "–" + hora(r.f) : "no está";
+function pausasYHuecos(desde, hasta) {
+  const L = dia9().filter((r) => ms_(r.i) >= ms_(T9 + "T" + desde + ":00-03:00") && ms_(r.i) < ms_(hasta));
+  const malos = [], grandes = [];
+  for (let k = 1; k < L.length; k++) {
+    const g = (ms_(L[k].i) - ms_(L[k - 1].f)) / 60e3;
+    if (g < 0) malos.push(L[k - 1].n + "/" + L[k].n);
+    if (g === 0 && !/traslado/i.test(L[k - 1].n) && !/traslado/i.test(L[k].n) && !(L[k - 1].e === "Hecho")) malos.push("sin pausa " + hora(L[k - 1].f) + " " + L[k - 1].n + "→" + L[k].n);
+    if (g > 30) grandes.push(hora(L[k - 1].f) + "→" + hora(L[k].i));
+  }
+  return { malos, grandes };
+}
+async function arrancarDia9() {
+  reset();
+  await cron(T9, "06:00", "0 9 * * *");
+  await msg(T9, "09:35", { hecho: [{ nombre: "Recuperatorio Física", habilidad: "Estudios", desde: "08:57", hasta: "09:34" }], respuesta: "Bien." });
+}
+const PLAN9 = { ahora: { nombre: "Trabajo Diario", habilidad: "Trabajo", min: null, en: 0, detalle: "redes sociales" }, planificar: { fijos: [{ nombre: "Llamada con Cliengo", habilidad: "Trabajo", desde: "15:30", min: 60 }, { nombre: "Traslado a pádel", desde: "17:20", min: 30 }, { nombre: "Pádel", habilidad: "Ejercicio", desde: "17:50", min: 90 }, { nombre: "Traslado a casa", desde: "19:20", min: 30 }], bloques: [{ nombre: "Hábitos" }, { nombre: "Ejercicio", habilidad: "Ejercicio", min: 90, antes: "12:00" }, { nombre: "Siesta", habilidad: "Sueño", min: 20 }, { nombre: "Estudio Informática", habilidad: "Estudios", despues_de: "Pádel" }] }, respuesta: "Listo." };
+
+console.log("\n18) Caso real 09/12: negocio ahora, gym antes de las 12, siesta, llamada, pádel, informática después");
+await arrancarDia9();
+const out18 = await msg(T9, "09:40", PLAN9);
+console.log(dia9().map((r) => "    " + hora(r.i) + "-" + hora(r.f) + " " + r.n + " [" + r.e + "]").join("\n"));
+const tr = dia9().find((r) => r.n === "Trabajo Diario" && r.e === "En progreso");
+check("trabajo arranca ya (09:40) en progreso", tr && hora(tr.i) === "09:40", hrs(tr));
+const gym = uno("Ejercicio");
+check("gimnasio termina antes de las 12", gym && hora(gym.f) <= "12:00" && hora(gym.i) >= "10:00", hrs(gym));
+check("solo un bloque de ejercicio (gimnasio)", dia9().filter((r) => r.n === "Ejercicio").length === 1);
+const alm = uno("Almuerzo"), sie = uno("Siesta");
+check("almuerzo después del gimnasio, al mediodía", alm && ms_(alm.i) >= ms_(gym.f) && hora(alm.i) <= "13:00", hrs(alm));
+check("siesta justo después del almuerzo (nunca antes)", sie && ms_(sie.i) >= ms_(alm.f) && ms_(sie.i) - ms_(alm.f) <= 10 * 60e3, hrs(sie));
+check("la llamada sigue 15:30–16:30", hrs(uno("Llamada con Cliengo")) === "15:30–16:30");
+check("el pádel está (17:50–19:20) con sus traslados", hrs(uno("Pádel")) === "17:50–19:20" && !!uno("Traslado a pádel") && !!uno("Traslado a casa"));
+const inf = dia9().filter((r) => /Inform/.test(r.n));
+check("informática solo después del pádel", inf.length && inf.every((r) => hora(r.i) >= "19:50" || r.i.slice(0, 10) > T9), inf.map(hrs).join(", "));
+check("hábitos con hora hoy (meditar, lectura, inversiones, marca)", ["Meditar", "Lectura", "Estudiar Inversiones", "Marca Personal"].every((n) => !!uno(n)), ["Meditar", "Lectura", "Estudiar Inversiones", "Marca Personal"].map((n) => n + " " + hrs(uno(n))).join(", "));
+check("hábitos antes del pádel (los pidió después del negocio)", ["Meditar", "Lectura", "Estudiar Inversiones", "Marca Personal"].every((n) => uno(n) && hora(uno(n).i) < "17:20"));
+const ph = pausasYHuecos("09:40", T9 + "T23:59:00-03:00");
+check("siempre hay pausa entre bloques y nada se pisa", !ph.malos.length, ph.malos.join(", "));
+check("sin huecos vacíos de más de 30 min", !ph.grandes.length, ph.grandes.join(", "));
+check("la respuesta muestra el día completo", /📋 Lo que sigue:[\s\S]*Pádel[\s\S]*Inform/.test(out18), out18);
+sinSuperposiciones();
+
+console.log("\n19) Mensajes siguientes: las restricciones se mantienen al reordenar");
+await msg(T9, "10:30", { hecho: [{ nombre: "Trabajo Diario", habilidad: "Trabajo", min: null }], ahora: { nombre: "Ejercicio", habilidad: "Ejercicio", en: 0 } });
+await msg(T9, "12:10", { hecho: [{ nombre: "Ejercicio", habilidad: "Ejercicio", min: null }], ahora: { nombre: "Almuerzo", en: 0 } });
+await msg(T9, "12:50", { hecho: [{ nombre: "Almuerzo", min: null }], ahora: { nombre: "Siesta", habilidad: "Sueño", min: 20, en: 0 } });
+const inf2 = dia9().filter((r) => /Inform/.test(r.n) && r.e !== "Hecho");
+check("informática sigue después del pádel", inf2.length && inf2.every((r) => hora(r.i) >= "19:50" || r.i.slice(0, 10) > T9), inf2.map(hrs).join(", "));
+check("ejercicio quedó hecho una sola vez", dia9().filter((r) => r.h === "Ejercicio" && r.e === "Hecho").length === 1);
+sinSuperposiciones();
+
+console.log("\n20) 'Ayer anduve 3 horas en bici' va a AYER, sin horario inventado, y saca la penalización");
+reset();
+await cron(T8, "06:00", "0 9 * * *");
+await cron(T9, "05:00", "0 8 * * *");
+check("ayer el ejercicio quedó penalizado", rows().some((r) => r.n === "Ejercicio" && r.pen && r.i === T8));
+await cron(T9, "06:00", "0 9 * * *");
+await msg(T9, "09:34", { hecho: [{ nombre: "Ejercicio", habilidad: "Ejercicio", min: 180, detalle: "bicicleta", fecha: T8 }, { nombre: "Recuperatorio Física", habilidad: "Estudios", min: 37 }] });
+const bici = rows().find((r) => r.n === "Ejercicio" && r.i.slice(0, 10) === T8);
+check("bici en el 08/12, 180 min, hecha y sin penalización", bici && bici.e === "Hecho" && bici.m === 180 && !bici.pen && bici.i.length === 10, JSON.stringify(bici));
+check("hoy no aparece ejercicio hecho a la mañana", !rows().some((r) => r.h === "Ejercicio" && r.e === "Hecho" && r.i.slice(0, 10) === T9));
+check("el gimnasio de hoy sigue pendiente", rows().some((r) => r.n === "Ejercicio" && r.e === "Pendientes" && r.i.slice(0, 10) === T9));
+
+console.log("\n21) 'Ahora me pongo a trabajar' sin minutos no pisa la llamada que viene");
+reset();
+await cron(T9, "06:00", "0 9 * * *");
+await msg(T9, "14:50", { fijos: [{ nombre: "Llamada con Cliengo", habilidad: "Trabajo", desde: "15:30", min: 60 }], ahora: { nombre: "Trabajo Diario", habilidad: "Trabajo", en: 0 } });
+const tr21 = uno("Trabajo Diario");
+check("el trabajo termina antes de las 15:30", tr21 && hora(tr21.f) <= "15:30", hrs(tr21));
+sinSuperposiciones();
+
+console.log("\n22) Gimnasio 'antes de las 12' pedido a las 11: avisa y lo pone lo antes posible");
+reset();
+await cron(T9, "06:00", "0 9 * * *");
+const o22 = await msg(T9, "11:00", { planificar: { bloques: [{ nombre: "Ejercicio", habilidad: "Ejercicio", min: 90, antes: "12:00" }, { nombre: "Estudio Física", habilidad: "Estudios", min: 120 }] } });
+const g22 = uno("Ejercicio");
+check("el gimnasio arranca ya", g22 && hora(g22.i) === "11:00", hrs(g22));
+check("avisa que no llega antes de las 12", /no llega antes de 12:00/.test(o22), o22);
+sinSuperposiciones();
+
+console.log("\n23) Otro día: facultad de 8 a 12 con traslados, gimnasio a la tarde, física a la noche");
+reset();
+await msg(T8, "22:00", { planificar: { fecha: T9, despertar: "06:30", dormir: "00:30", fijos: [{ nombre: "Traslado a la facultad", desde: "07:20", min: 40 }, { nombre: "Cursada Organizaciones", habilidad: "Estudios", desde: "08:00", hasta: "12:00" }, { nombre: "Traslado a casa", desde: "12:00", min: 40 }], bloques: [{ nombre: "Ejercicio", habilidad: "Ejercicio", min: 90, despues_de: "14:00" }, { nombre: "Estudio Física", habilidad: "Estudios", min: 150, despues_de: "20:00" }] } });
+console.log(dia9().map((r) => "    " + hora(r.i) + "-" + hora(r.f) + " " + r.n).join("\n"));
+const g23 = uno("Ejercicio"), a23 = uno("Almuerzo"), fis = dia9().filter((r) => /Física/.test(r.n));
+check("desayuno antes de salir", uno("Desayuno") && hora(uno("Desayuno").f) <= "07:20", hrs(uno("Desayuno")));
+check("almuerzo al volver (12:40 en adelante)", a23 && hora(a23.i) >= "12:40" && hora(a23.i) <= "13:30", hrs(a23));
+check("gimnasio a la tarde", g23 && hora(g23.i) >= "14:00" && hora(g23.i) < "19:00", hrs(g23));
+check("física a la noche (desde 20:00)", fis.length && fis.every((r) => hora(r.i) >= "20:00" || r.i.slice(0, 10) > T9), fis.map(hrs).join(", "));
+const ph23 = pausasYHuecos("06:30", T9 + "T23:59:00-03:00");
+check("pausas entre bloques y nada se pisa", !ph23.malos.length, ph23.malos.join(", "));
+check("sin huecos vacíos de más de 30 min (salvo la facultad)", !ph23.grandes.length, ph23.grandes.join(", "));
+sinSuperposiciones();
+
+console.log("\n24) Siesta pedida con el almuerzo ya hecho: va después, nunca a la mañana");
+reset();
+await cron(T9, "06:00", "0 9 * * *");
+await msg(T9, "13:20", { hecho: [{ nombre: "Almuerzo", desde: "12:40", hasta: "13:20" }], planificar: { bloques: [{ nombre: "Siesta", habilidad: "Sueño", min: 20 }, { nombre: "Estudio Física", habilidad: "Estudios", min: 90 }] } });
+const s24 = uno("Siesta");
+check("siesta 13:20 en adelante", s24 && hora(s24.i) >= "13:20" && hora(s24.i) <= "13:35", hrs(s24));
+sinSuperposiciones();
 
 console.log("\n" + (fallas ? "❌ " + fallas + " fallas" : "✅ TODO OK"));
 if (fallas) console.log(tabla());
