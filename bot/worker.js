@@ -250,8 +250,10 @@ async function registrarSinHora(cx, it) {
   cx.log.push("✅ " + t.nombre + " " + min + " min" + (it.detalle ? " (" + it.detalle + ")" : "") + (a.penalizado === false ? ", le saqué la penalización" : ""));
 }
 
+const notaLibro = (it) => it && it.libro && (it.libro.titulo || it.libro.pagina) ? "📖 " + (it.libro.titulo || "libro") + (it.libro.pagina ? " — pág. " + it.libro.pagina : "") : null;
 async function procesarHecho(cx, items, ahora) {
   let L = (items || []).filter((x) => x && x.nombre);
+  L.forEach((it) => { const n = notaLibro(it); if (n) it.detalle = n + (it.detalle && !/📖/.test(it.detalle) ? " · " + it.detalle : ""); });
   if (!L.length) return;
   /* "desayuné hasta 6:30, después informática 20 min": lo que tiene minutos y viene justo después de algo con hora de fin, arranca ahí */
   for (let i = 1; i < L.length; i++) {
@@ -387,7 +389,12 @@ function procesarBorrar(cx, items) {
   }
 }
 /* Lo que arranca ahora (o en N minutos) */
+async function ultimaLectura(env, hoy) {
+  const ts = (await tareasDesde(env, sumarDias(hoy, -90), hoy)).filter((t) => /📖/.test(t.desc || "")).sort((a, b) => String(b.inicio).localeCompare(String(a.inicio)));
+  return ts[0] ? (ts[0].desc.match(/📖[^·\[]*/) || [""])[0].trim() + " (" + diaSemana(diaDe(ts[0])) + " " + diaDe(ts[0]).slice(8) + "/" + diaDe(ts[0]).slice(5, 7) + ")" : null;
+}
 async function procesarAhora(cx, it, ahora) {
+  if (it && it.nombre && habDe(it.nombre, it.habilidad) === "Lectura") { try { const u = await ultimaLectura(cx.env, cx.dia); if (u) cx.log.push("📖 Venías por: " + u); } catch (e) {} }
   if (!it || !it.nombre) return;
   const hab = habDe(it.nombre, it.habilidad);
   if (hab === "Estudios" && it.min > 95) { const n = Math.ceil(it.min / 95), c = Math.round(it.min / n); cx.resto = Array.from({ length: n - 1 }, () => Object.assign({}, it, { min: c })); it = Object.assign({}, it, { min: c }); }
@@ -905,6 +912,7 @@ function prompt(hoy, ahora, tareasHoy, totales, texto, hayAudio, fechaReal, prox
     "- REPARTO estudio/trabajo: el sistema llena el día alternando estudio y trabajo PAREJO (contando lo que ya hizo hoy). Si pide otro reparto ('nivelalo con trabajo', 'más trabajo', 'más parejo', 'priorizá estudio', 'todo estudio') -> planificar con reparto:{estudio:N, trabajo:M} (pesos: parejo 1/1, más trabajo 1/2, más estudio 2/1, solo estudio 1/0). SIEMPRE que pida cambiar el reparto o cuántas horas puede meter, mandá planificar (aunque sea {reparto} solo): si no, no cambia nada.",
     "- Tareas de trabajo concretas que nombra ('contactar clientes', 'grabar videos') van como bloques propios en planificar.bloques con habilidad Trabajo y min si lo dice (si no, null).",
     "- 'hasta las 12 de la noche' / 'hasta que me acueste a las X' -> planificar.dormir con esa hora.",
+    "- LIBRO: si dice qué libro lee o en qué página quedó, poné en ese item de hecho (o ahora) libro:{titulo, pagina}. Ej. 'me quedé en la página 43 de Zero to One' -> libro:{titulo:'Zero to One', pagina:43}. Si pregunta en qué página quedó, respondé con stats.ultima_lectura.",
     "- capacidad: true si pregunta cuántas horas puede meter de trabajo/estudio (el sistema calcula y responde con números exactos; vos no inventes horas en respuesta).",
     "- RENDIR un examen/parcial/recuperatorio: va en hecho con el nombre del examen ('Recuperatorio Informática'), no como 'Estudio'. Si cuenta la mañana entera, registrá TODO lo que dice con horas: levantarse/ducha, traslado, el examen, el viaje de vuelta y la comida, cada uno por separado.",
     "- Si nombra algo que ya está agendado sin decir la hora ('acordate que hoy tenemos la consulta de organizaciones') -> fijos:[{nombre}] SIN desde: el sistema busca cuándo es. NUNCA inventes horas para fijos.",
@@ -1082,6 +1090,7 @@ async function procesar(env, msg) {
     const stats = await estadisticas(env, hoy, 7);
     try {
       const t3 = (await tareasDesde(env, sumarDias(hoy, -2), sumarDias(hoy, 1))).filter((t) => t.hecho && conHora(t) && diaDe(t) >= sumarDias(hoy, -2) && diaDe(t) <= hoy);
+      try { stats.ultima_lectura = await ultimaLectura(env, hoy); } catch (e) {}
       stats.bloques_hechos_ultimos_3_dias = {};
       t3.sort((a, b) => ms(a.inicio) - ms(b.inicio)).forEach((t) => { const d = diaDe(t); (stats.bloques_hechos_ultimos_3_dias[d] = stats.bloques_hechos_ultimos_3_dias[d] || []).push(horaAR(new Date(ms(t.inicio))) + "-" + horaAR(new Date(ms(t.fin))) + " " + t.nombre + " (" + t.min + ")"); });
       stats.estudio_por_dia_h = {}; Object.keys(stats.minutos_por_dia || {}).forEach((d) => (stats.estudio_por_dia_h[d] = hhmm((stats.minutos_por_dia[d] || {}).Estudios || 0)));

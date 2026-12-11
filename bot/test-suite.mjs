@@ -371,5 +371,12 @@ check("conserva física, clientes y videos", ["Estudio Física", "Contactar clie
 check("y la lectura sigue en curso", D11().some((r) => r.n === "Lectura" && r.e === "En progreso"));
 sinSuperposiciones();
 
+console.log("\n29) Libro y página: se anota y se recuerda al volver a leer");
+reset();
+await msg(T11, "17:03", { hecho: [{ nombre: "Lectura", habilidad: "Lectura", min: 20, libro: { titulo: "Zero to One", pagina: 43 } }], ahora: { nombre: "Estudio Física", habilidad: "Estudios", en: 0 } });
+check("la lectura guarda libro y página", DB.some((p) => /📖 Zero to One — pág\. 43/.test((p.props["Descripción"] || { rich_text: [] }).rich_text.map((x) => x.text.content).join(""))));
+const o29 = await msg("2026-12-12", "10:00", { ahora: { nombre: "Lectura", habilidad: "Lectura", en: 0 } });
+check("al volver a leer le dice dónde quedó", /Venías por: 📖 Zero to One — pág\. 43 \(viernes 11\/12\)/.test(o29), o29);
+
 console.log("\n" + (fallas ? "❌ " + fallas + " fallas" : "✅ TODO OK"));
 if (fallas) console.log(tabla());
