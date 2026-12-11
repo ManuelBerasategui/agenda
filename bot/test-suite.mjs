@@ -322,5 +322,21 @@ check("solo física como estudio", D11().filter((r) => r.h === "Estudios" && r.e
 check("responde cuántas horas de trabajo y estudio quedan", /📊 En lo que queda del día: \d+ h.* de trabajo y \d+ h.* de estudio/.test(o25), o25);
 sinSuperposiciones();
 
+console.log("\n26) Reprogramar un evento lo MUEVE (no lo duplica) y avisa 1 h y 15 min antes");
+reset();
+await msg("2026-12-08", "20:27", { fijos: [{ nombre: "Consulta Organizaciones", habilidad: "Estudios", fecha: "2026-12-10", desde: "18:00", min: 60 }] });
+const o26 = await msg("2026-12-10", "15:04", { fijos: [{ nombre: "Consulta Organizaciones", habilidad: "Estudios", fecha: "2026-12-11", desde: "15:00", min: 60 }] });
+const cons = rows().filter((r) => /Consulta Organizaciones/.test(r.n));
+check("queda una sola consulta, el viernes 15:00", cons.length === 1 && cons[0].i.slice(0, 10) === "2026-12-11" && hora(cons[0].i) === "15:00", cons.map((r) => r.i).join(", "));
+check("dice que la sacó del jueves", /Saqué Consulta Organizaciones del jueves 10\/12 18:00/.test(o26), o26);
+await msg("2026-12-11", "09:00", { fijos: [{ nombre: "Consulta Organizaciones", habilidad: "Estudios", desde: "15:00", min: 60 }] });
+check("repetirla el mismo día no la duplica", rows().filter((r) => /Consulta Organizaciones/.test(r.n)).length === 1);
+const a1 = await cron("2026-12-11", "14:00", "*/5 * * * *");
+check("aviso 1 h antes", /En 1 hora: Consulta Organizaciones a las 15:00/.test(a1), a1);
+check("no repite el aviso de 1 h", !/En 1 hora/.test(await cron("2026-12-11", "14:05", "*/5 * * * *")));
+const a2 = await cron("2026-12-11", "14:45", "*/5 * * * *");
+check("aviso 15 min antes", /En 15 minutos: Consulta Organizaciones/.test(a2), a2);
+check("no repite el de 15 min", (await cron("2026-12-11", "14:50", "*/5 * * * *")) === "");
+
 console.log("\n" + (fallas ? "❌ " + fallas + " fallas" : "✅ TODO OK"));
 if (fallas) console.log(tabla());

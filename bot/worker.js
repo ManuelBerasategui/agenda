@@ -442,8 +442,23 @@ async function procesarFijos(cx, items) {
     const s = enHora(dia, it.desde), e = it.hasta ? enHora(dia, it.hasta) : s + (it.min || 60) * M;
     if (!(s < e)) continue;
     const hab = habDe(it.nombre, it.habilidad);
-    if (dia !== cx.dia) { await notion(cx.env, "pages", "POST", { parent: { database_id: DB }, properties: propsDe({ nombre: it.nombre, habilidad: hab, inicio: aISO(s), fin: aISO(e), min: Math.round((e - s) / M), estado: "Pendientes", evento: true, nota: it.nota || "" }) }); cx.log.push("📌 " + it.nombre + " el " + dia.slice(8) + "/" + dia.slice(5, 7) + " " + hm(s) + "–" + hm(e)); continue; }
-    let t = vivas(cx).find((x) => !x.hecho && norm(x.nombre) === norm(it.nombre));
+    /* reprogramar = mover: si ya existe ese evento pendiente en los días cercanos (incluido hoy), se mueve; nunca quedan dos copias */
+    const mismo = (x) => !x.hecho && x.evento && (norm(x.nombre) === norm(it.nombre) || (!/traslado|vuelta|viaje/i.test(x.nombre + " " + it.nombre) && (norm(x.nombre).includes(norm(it.nombre)) || norm(it.nombre).includes(norm(x.nombre)))));
+    const otros = (await tareasDesde(cx.env, sumarDias(cx.dia, -7), sumarDias(cx.dia, 14))).filter((x) => mismo(x) && diaDe(x) !== dia);
+    for (const o of otros) {
+      const enCx = vivas(cx).find((v) => v.id === o.id);
+      if (enCx) cambiar(cx, enCx, { archivar: true }); else await notion(cx.env, "pages/" + o.id, "PATCH", { archived: true });
+      cx.log.push("↪️ Saqué " + o.nombre + " del " + diaSemana(diaDe(o)) + " " + diaDe(o).slice(8) + "/" + diaDe(o).slice(5, 7) + (o.inicio && o.inicio.length > 10 ? " " + hm(ms(o.inicio)) : ""));
+    }
+    if (dia !== cx.dia) {
+      const ya = (await tareasDesde(cx.env, dia, dia)).find(mismo);
+      const props = propsDe({ nombre: it.nombre, habilidad: hab, inicio: aISO(s), fin: aISO(e), min: Math.round((e - s) / M), estado: "Pendientes", evento: true, nota: it.nota || "" });
+      if (ya) await notion(cx.env, "pages/" + ya.id, "PATCH", { properties: props }); else await notion(cx.env, "pages", "POST", { parent: { database_id: DB }, properties: props });
+      cx.log.push("📌 " + it.nombre + " el " + diaSemana(dia) + " " + dia.slice(8) + "/" + dia.slice(5, 7) + " " + hm(s) + "–" + hm(e)); continue;
+    }
+    let t0 = vivas(cx).filter(mismo);
+    t0.slice(1).forEach((x) => cambiar(cx, x, { archivar: true }));
+    let t = t0[0] || vivas(cx).find((x) => !x.hecho && norm(x.nombre) === norm(it.nombre));
     const a = { inicio: aISO(s), fin: aISO(e), min: Math.round((e - s) / M), evento: true };
     if (it.nota) a.nota = it.nota;
     if (t) cambiar(cx, t, a); else t = await crear(cx, Object.assign({ nombre: it.nombre, habilidad: hab, estado: "Pendientes" }, a));
@@ -978,7 +993,20 @@ async function recordatorios(env) {
   const j = await notion(env, "databases/" + DB + "/query", "POST", { page_size: 100, filter: { property: "Descripción", rich_text: { starts_with: "[recordatorio]" } } });
   return j.results.map(leerTarea).map((t) => Object.assign(t, { cuando: t.fin && t.fin.length > 10 ? t.fin : t.inicio }));
 }
+/* Aviso automático antes de cada evento fijo de hoy (consulta, clase, llamada, partido): 1 h antes y 15 min antes */
+async function avisarEventos(env) {
+  const ahora = Date.now(), f = fechaLogica(new Date(ahora));
+  const ts = (await tareasDesde(env, f, sumarDias(f, 1))).filter((t) => t.evento && !t.hecho && t.inicio && t.inicio.length > 10 && !/traslado|sue[ñn]o|vuelta/i.test(t.nombre));
+  for (const t of ts) {
+    const falta = (ms(t.inicio) - ahora) / M, d = t.desc || "";
+    const marca = falta <= 20 && falta > 0 ? "[aviso15]" : falta <= 65 && falta > 40 ? "[aviso60]" : null;
+    if (!marca || d.includes(marca)) continue;
+    const r = await decir(env, env.ALLOWED_CHAT_ID, (marca === "[aviso15]" ? "⏰ En 15 minutos: " : "⏰ En 1 hora: ") + t.nombre + " a las " + hm(ms(t.inicio)) + (d.replace(/\[[^\]]*\]/g, "").trim() ? "\n📝 " + d.replace(/\[[^\]]*\]/g, "").trim() : ""), false);
+    if (r && r.ok) await notion(env, "pages/" + t.id, "PATCH", { properties: { "Descripción": { rich_text: [{ text: { content: (d + " " + marca).trim() } }] } } });
+  }
+}
 async function enviarRecordatorios(env) {
+  try { await avisarEventos(env); } catch (e) {}
   const ahora = Date.now();
   const ts = await recordatorios(env);
   for (const t of ts.filter((x) => x.cuando && x.cuando.length > 10 && ms(x.cuando) <= ahora && ahora - ms(x.cuando) < 36 * 3600e3).sort((a, b) => ms(a.cuando) - ms(b.cuando))) {
