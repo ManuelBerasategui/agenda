@@ -349,5 +349,27 @@ check("máximo de estudio el 09/12", /Máximo: 3 h \(mié 09\/12\)/.test(o27));
 check("trabajo 1 h 30 min", /💼 Trabajo: 1 h 30 min en total/.test(o27));
 check("promedio sobre 30 días", /Promedio: 7 min por día/.test(o27));
 
+console.log("\n28) 'Ahora leo y después estudio; hasta las 12; clientes, videos y física; nivelalo con trabajo'");
+reset();
+await cron(T11, "06:00", "0 9 * * *");
+await msg(T11, "16:00", { hecho: [{ nombre: "Recuperatorio Física", habilidad: "Estudios", desde: "07:30", hasta: "10:30" }, { nombre: "Trabajo Diario", habilidad: "Trabajo", desde: "11:00", hasta: "12:20" }, { nombre: "Ejercicio", habilidad: "Ejercicio", desde: "14:20", hasta: "15:20" }] });
+const o28 = await msg(T11, "16:40", { ahora: { nombre: "Lectura", habilidad: "Lectura", en: 0 }, planificar: { dormir: "00:00", bloques: [{ nombre: "Estudio Física", habilidad: "Estudios" }, { nombre: "Contactar clientes", habilidad: "Trabajo" }, { nombre: "Grabar videos", habilidad: "Trabajo" }] }, capacidad: true });
+console.log(D11().filter((r) => r.e !== "Hecho").map((r) => "    " + hora(r.i) + "-" + hora(r.f) + " " + r.n + " [" + r.e + "]").join("\n"));
+const lec = D11().find((r) => r.n === "Lectura");
+check("la lectura arranca ya (16:40) en progreso", lec && hora(lec.i) === "16:40" && lec.e === "En progreso", hrs(lec));
+check("una sola lectura", D11().filter((r) => r.n === "Lectura").length === 1);
+check("no vuelve a poner ejercicio", !D11().some((r) => r.n === "Ejercicio" && r.e !== "Hecho"));
+check("bloques de contactar clientes y grabar videos", D11().some((r) => r.n === "Contactar clientes") && D11().some((r) => r.n === "Grabar videos"));
+check("nada de 'Estudio' a secas: es Física", !D11().some((r) => r.n === "Estudio") && D11().some((r) => r.n === "Estudio Física" && r.e === "Pendientes"));
+const sum = (h) => D11().filter((r) => r.h === h).reduce((a, r) => a + r.m, 0);
+check("el día queda parejo (trabajo y estudio a menos de 1 h 30 de diferencia)", Math.abs(sum("Estudios") - sum("Trabajo")) <= 90, "estudio " + sum("Estudios") + " / trabajo " + sum("Trabajo"));
+check("dice las horas", /📊 En lo que queda del día/.test(o28));
+console.log(D11().filter((r) => r.e !== "Hecho").map((r) => "    " + hora(r.i) + "-" + hora(r.f) + " " + r.n).join("\n"));
+const o28b = await msg(T11, "16:45", { planificar: { reparto: { estudio: 1, trabajo: 2 } }, capacidad: true });
+check("'más trabajo' cambia el reparto: ahora hay más trabajo que estudio en el día", sum("Trabajo") > sum("Estudios"), "estudio " + sum("Estudios") + " / trabajo " + sum("Trabajo"));
+check("conserva física, clientes y videos", ["Estudio Física", "Contactar clientes", "Grabar videos"].every((n) => D11().some((r) => r.n === n && r.e === "Pendientes")));
+check("y la lectura sigue en curso", D11().some((r) => r.n === "Lectura" && r.e === "En progreso"));
+sinSuperposiciones();
+
 console.log("\n" + (fallas ? "❌ " + fallas + " fallas" : "✅ TODO OK"));
 if (fallas) console.log(tabla());

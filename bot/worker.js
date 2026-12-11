@@ -630,7 +630,7 @@ function reordenar(cx, desdeMs, limiteForzado) {
   const ida = (t) => /traslado|colectivo|viaje/i.test(t.nombre) && !/casa|vuelta|regreso/i.test(t.nombre);
   const gapDe = (t) => (ida(t) ? 0 : /traslado|colectivo|viaje/i.test(t.nombre) ? 5 * M : pausaDe(ms(t.fin) - ms(t.inicio)));
   const ocupado = vs.filter((t) => conHora(t) && esFija(t) && ms(t.fin) > desdeMs - 15 * M && !(/sue[ñn]o/i.test(t.nombre) && duracion(t) >= 180 && t.hecho))
-    .map((t) => [ms(t.inicio), ms(t.fin), gapDe(t), ida(t) || (vs.some((o) => ida(o) && conHora(o) && ms(o.fin) === ms(t.inicio)))]);
+    .map((t) => [ms(t.inicio), ms(t.fin), cx.primero && ms(t.fin) <= desdeMs + M ? 0 : gapDe(t), ida(t) || (vs.some((o) => ida(o) && conHora(o) && ms(o.fin) === ms(t.inicio)))]);
   /* comidas que quedaron muy atrás y nunca se reportaron: ya fueron, se sacan */
   vs.filter((t) => conHora(t) && !esFija(t) && comidaDe(t.nombre) && ms(t.inicio) < desdeMs - 90 * M).forEach((t) => cambiar(cx, t, { archivar: true }));
   const fx = vs.filter((t) => conHora(t) && !t.hecho && (t.evento || cx.anclados.has(t.id)) && ms(t.fin) > desdeMs && !/sue[ñn]o/i.test(t.nombre)).sort((a, b) => ms(a.inicio) - ms(b.inicio));
@@ -748,6 +748,13 @@ async function planificarDia(env, p, hoy, ahora, primero) {
   /* hoy: si ya me está escribiendo, está despierto: el día arranca ahora */
   const inicio = dia === hoy ? (primero || !p.despertar ? ahora : Math.max(ahora, desp)) : desp;
   if (p.fijos) await procesarFijos(cx, p.fijos.map((f) => Object.assign({ fecha: dia }, f)));
+  /* re-armar sin nombrar bloques ("nivelalo con trabajo"): se conservan las tareas que ya había pedido, una de cada una */
+  if (!(p.bloques || []).length) {
+    const vistos = new Set();
+    p.bloques = vivas(cx).filter((t) => !t.hecho && t.estado !== "En progreso" && !t.evento && !cx.anclados.has(t.id) && !FIJO_NOMBRE.test(t.nombre) && !esHabito(t) && !comidaDe(t.nombre) && conHora(t) && ms(t.inicio) >= inicio - 5 * M && !/^trabajo diario$/i.test(norm(t.nombre)))
+      .sort((a, b) => ms(a.inicio) - ms(b.inicio)).filter((t) => { const k = norm(t.nombre); if (vistos.has(k)) return false; vistos.add(k); return true; })
+      .map((t) => ({ nombre: t.nombre, habilidad: t.habilidad, min: t.habilidad === "Estudios" ? null : duracion(t), detalle: t.desc || "" }));
+  }
   /* lo flexible pendiente viejo se reemplaza por el plan nuevo (los hábitos y lo fijo se conservan) */
   vivas(cx).forEach((t) => { if (!t.hecho && t.estado !== "En progreso" && !t.evento && !cx.anclados.has(t.id) && !FIJO_NOMBRE.test(t.nombre) && !esHabito(t) && conHora(t) && ms(t.inicio) >= inicio - 5 * M) cambiar(cx, t, { archivar: true }); });
   if (p.sin && p.sin.length) procesarNoHace(cx, p.sin);
@@ -768,8 +775,9 @@ async function planificarDia(env, p, hoy, ahora, primero) {
     return t;
   };
   if (primero && dia === hoy) {
-    const t = await nuevo(Object.assign({}, primero, { relleno: false }), primero.min > 0 ? Math.round(primero.min) : 120);
-    cx.primero = t.id;
+    const hp = habDe(primero.nombre, primero.habilidad);
+    if (HABITOS[hp] && !DEPORTE.test(primero.nombre)) { const t = await ponerHabito(hp, primero); if (t) cx.primero = t.id; }
+    else { const t = await nuevo(Object.assign({}, primero, { relleno: false }), primero.min > 0 ? Math.round(primero.min) : 120); cx.primero = t.id; }
   }
   const quiere = (n) => !vivas(cx).some((t) => comidaDe(t.nombre) === n && (t.hecho || ms(t.inicio || 0) >= inicio - 60 * M)) && !(p.bloques || []).some((b) => comidaDe(b.nombre) === n);
   if (quiere("desayuno") && inicio <= desp + 30 * M) await nuevo({ nombre: "Desayuno" }, 30);
@@ -778,7 +786,7 @@ async function planificarDia(env, p, hoy, ahora, primero) {
     if (/^h[aá]bitos?$/.test(norm(b.nombre))) { for (const h of ["Espiritual", "Lectura", "Finanzas", "Marca Personal"]) if (!habCubierto(h)) await ponerHabito(h, b.antes || b.despues_de ? b : null); continue; }
     const hb = habDe(b.nombre, b.habilidad);
     if (HABITOS[hb] && !DEPORTE.test(b.nombre) && !comidaDe(b.nombre)) { await ponerHabito(hb, b); continue; }
-    const total = Math.max(5, Math.round(+b.min || durDefecto(b.nombre, hb)));
+    const total = Math.max(5, Math.round(+b.min || (hb === "Estudios" ? 75 : hb === "Trabajo" ? 60 : durDefecto(b.nombre, hb))));
     if (hb === "Estudios" && total > 95) { const n = Math.ceil(total / 90); let r = total; for (let k = 0; k < n; k++) { const c = Math.round(r / (n - k)); await nuevo(b, c); r -= c; } }
     else await nuevo(b, total);
   }
@@ -788,12 +796,25 @@ async function planificarDia(env, p, hoy, ahora, primero) {
   for (const h of ["Espiritual", "Ejercicio", "Lectura", "Finanzas", "Marca Personal"]) if (!habCubierto(h) && !(p.sin || []).some((n) => norm(n) === norm(NOMBRE_HABITO[h]))) await ponerHabito(h, null);
   /* relleno: estudio y trabajo intercalados hasta la hora de dormir, con las mismas restricciones que pidió para cada uno ("informática después del pádel") */
   if (p.rellenar !== false) {
-    const plantilla = (h) => (p.bloques || []).find((b) => habDe(b.nombre, b.habilidad) === h) || (primero && habDe(primero.nombre, primero.habilidad) === h ? primero : null);
-    const est = plantilla("Estudios"), tra = plantilla("Trabajo");
+    const plantilla = (h) => (p.bloques || []).find((b) => habDe(b.nombre, b.habilidad) === h && !/^(estudio|trabajo|trabajo diario)$/i.test(norm(b.nombre))) || (p.bloques || []).find((b) => habDe(b.nombre, b.habilidad) === h) || (primero && habDe(primero.nombre, primero.habilidad) === h ? primero : null);
+    /* la materia: la que pidió, o la última que venía estudiando hoy/ayer (nunca "Estudio" a secas si hay una) */
+    let est = plantilla("Estudios");
+    if (!est || /^estudio$/i.test(norm(est.nombre))) {
+      const prev = (await tareasDesde(env, sumarDias(dia, -1), dia)).concat(vivas(cx)).filter((t) => t.habilidad === "Estudios" && MATERIA.test(t.nombre) && !FIJO_NOMBRE.test(t.nombre)).sort((a, b) => String(b.inicio).localeCompare(String(a.inicio)))[0];
+      if (prev) est = Object.assign({}, est || {}, { nombre: "Estudio " + ({ fisica: "Física", informatica: "Informática", calculo: "Cálculo", organizaci: "Organizaciones", quimica: "Química", algebra: "Álgebra", analisis: "Análisis" }[norm(prev.nombre.match(MATERIA)[0])] || prev.nombre.match(MATERIA)[0]), habilidad: "Estudios" });
+    }
+    const tras = (p.bloques || []).filter((b) => habDe(b.nombre, b.habilidad) === "Trabajo");
     const E = { nombre: est ? est.nombre : "Estudio", habilidad: "Estudios", despues_de: est && est.despues_de, relleno: true };
-    const T = { nombre: "Trabajo Diario", habilidad: "Trabajo", despues_de: tra && tra.despues_de, relleno: true };
-    for (let k = 0; k < 8; k++) { await nuevo(E, 75); if (k % 2 === 1) await nuevo(T, 30); }
-    for (let k = 0; k < 16; k++) await nuevo(T, 30);
+    const T = { nombre: tras.length === 1 ? tras[0].nombre : "Trabajo Diario", habilidad: "Trabajo", despues_de: tras[0] && tras[0].despues_de, relleno: true };
+    /* reparto: por defecto parejo; "más trabajo" / "nivelalo" lo cambia. Cuenta lo que ya hizo hoy para que el DÍA quede como pidió */
+    const rp = p.reparto || {}, pe = +rp.estudio >= 0 && rp.estudio !== undefined ? +rp.estudio : 1, pt = +rp.trabajo >= 0 && rp.trabajo !== undefined ? +rp.trabajo : 1;
+    const objT = pe + pt > 0 ? pt / (pe + pt) : 0.5;
+    let mE = 0, mT = 0;
+    vivas(cx).forEach((t) => { if (!t.hecho && !(t.id === cx.primero)) return; if (t.habilidad === "Estudios") mE += duracion(t); if (t.habilidad === "Trabajo") mT += duracion(t); });
+    for (let k = 0; k < 24; k++) {
+      const vaT = objT > 0 && (objT >= 1 || mT / Math.max(1, mE + mT) < objT);
+      if (vaT) { await nuevo(T, 60); mT += 60; } else { await nuevo(E, 75); mE += 75; }
+    }
   }
   cx.prioridad = orden.concat(relleno);
   const sue = vivas(cx).find((t) => /sue[ñn]o/i.test(t.nombre) && conHora(t) && duracion(t) >= 180);
@@ -881,6 +902,9 @@ function prompt(hoy, ahora, tareasHoy, totales, texto, hayAudio, fechaReal, prox
     "- despues: lo que dice que hace después, EN ORDEN: [{nombre, habilidad, min, antes, despues_de}]. 'estudiar informática full' -> [{nombre:'Estudio Informática', min:null}]. 'y después hábitos' -> {nombre:'Hábitos'} en ese lugar (el sistema pone meditar, lectura, inversiones y marca personal).",
     "- RESTRICCIONES (en despues, en ahora y en planificar.bloques): antes = 'HH:MM' o nombre de algo fijo ('el gimnasio antes de las 12' -> antes:'12:00'; 'antes de la llamada' -> antes:'Llamada con Cliengo'); despues_de = 'HH:MM' o nombre de algo fijo o de una comida ('informática después del pádel' -> despues_de:'Pádel'; 'después de almorzar' -> despues_de:'Almuerzo'; 'a la tarde' -> despues_de:'14:00'; 'a la noche' -> despues_de:'20:00'). El sistema las respeta siempre. La siesta no hace falta: va sola justo después del almuerzo.",
     "- horas_periodo: {dias: N} si pregunta cuántas horas estudió/trabajó en un período ('últimos 30 días' -> 30, 'esta semana' -> 7, 'este mes' -> 30). El sistema calcula total, promedio, máximo y mínimo exactos y los agrega: en respuesta NO pongas números, solo una frase corta de comentario.",
+    "- REPARTO estudio/trabajo: el sistema llena el día alternando estudio y trabajo PAREJO (contando lo que ya hizo hoy). Si pide otro reparto ('nivelalo con trabajo', 'más trabajo', 'más parejo', 'priorizá estudio', 'todo estudio') -> planificar con reparto:{estudio:N, trabajo:M} (pesos: parejo 1/1, más trabajo 1/2, más estudio 2/1, solo estudio 1/0). SIEMPRE que pida cambiar el reparto o cuántas horas puede meter, mandá planificar (aunque sea {reparto} solo): si no, no cambia nada.",
+    "- Tareas de trabajo concretas que nombra ('contactar clientes', 'grabar videos') van como bloques propios en planificar.bloques con habilidad Trabajo y min si lo dice (si no, null).",
+    "- 'hasta las 12 de la noche' / 'hasta que me acueste a las X' -> planificar.dormir con esa hora.",
     "- capacidad: true si pregunta cuántas horas puede meter de trabajo/estudio (el sistema calcula y responde con números exactos; vos no inventes horas en respuesta).",
     "- RENDIR un examen/parcial/recuperatorio: va en hecho con el nombre del examen ('Recuperatorio Informática'), no como 'Estudio'. Si cuenta la mañana entera, registrá TODO lo que dice con horas: levantarse/ducha, traslado, el examen, el viaje de vuelta y la comida, cada uno por separado.",
     "- Si nombra algo que ya está agendado sin decir la hora ('acordate que hoy tenemos la consulta de organizaciones') -> fijos:[{nombre}] SIN desde: el sistema busca cuándo es. NUNCA inventes horas para fijos.",
@@ -906,6 +930,8 @@ function prompt(hoy, ahora, tareasHoy, totales, texto, hayAudio, fechaReal, prox
     "'agendame el jueves 10/12 18hs consulta de organizaciones y haceme acordar ese día a las 15hs de preguntarle al profe por mi regularidad' -> {\"fijos\":[{\"nombre\":\"Consulta Organizaciones\",\"habilidad\":\"Estudios\",\"fecha\":\"2026-12-10\",\"desde\":\"18:00\",\"min\":90}],\"recordatorios\":[{\"fecha\":\"2026-12-10\",\"hora\":\"15:00\",\"titulo\":\"Regularidad Organizaciones\",\"mensaje\":\"Manu, hoy a las 18 tenés la consulta de Organizaciones. Acordate de preguntarle al profe por tu condición de regularidad.\"}],\"respuesta\":\"Agendado.\"}",
     "'cómo estructuramos el día? ya estoy en casa, ya rendí física. Tengo que ir al gimnasio antes de las 12, 15:30 llamada con Cliengo y a las 17:20 me tengo que ir al pádel. Siesta de 20 minutos y después del pádel informática. Ahora me pongo con el negocio, redes sociales a full, y después hábitos' -> {\"ahora\":{\"nombre\":\"Trabajo Diario\",\"habilidad\":\"Trabajo\",\"min\":null,\"en\":0,\"detalle\":\"redes sociales\"},\"planificar\":{\"fijos\":[{\"nombre\":\"Llamada con Cliengo\",\"habilidad\":\"Trabajo\",\"desde\":\"15:30\",\"min\":60},{\"nombre\":\"Traslado a pádel\",\"desde\":\"17:20\",\"min\":30},{\"nombre\":\"Pádel\",\"habilidad\":\"Ejercicio\",\"desde\":\"17:50\",\"min\":90},{\"nombre\":\"Traslado a casa\",\"desde\":\"19:20\",\"min\":30}],\"bloques\":[{\"nombre\":\"Hábitos\"},{\"nombre\":\"Ejercicio\",\"habilidad\":\"Ejercicio\",\"min\":90,\"antes\":\"12:00\"},{\"nombre\":\"Siesta\",\"habilidad\":\"Sueño\",\"min\":20},{\"nombre\":\"Estudio Informática\",\"habilidad\":\"Estudios\",\"despues_de\":\"Pádel\"}]},\"respuesta\":\"Listo, te armé el día.\"}",
     "(son las 11:48) 'me levanté 6:30, me bañé y fui a la facultad, llegué 7:30. Rendí informática hasta las 10:30. Volví en colectivo y entre eso y desayunar una hora. Ahora me pongo con el negocio a fondo, dame un bloque de una hora para la agencia de IA, gimnasio después de almorzar tipo 14:30, acordate que hoy tenemos la consulta de organizaciones, y después física, solo física hoy. ¿Cuántas horas de trabajo y estudio podemos meter?' -> {\"hecho\":[{\"nombre\":\"Ducha\",\"desde\":\"06:30\",\"min\":20},{\"nombre\":\"Traslado a la facultad\",\"hasta\":\"07:30\",\"min\":40},{\"nombre\":\"Recuperatorio Informática\",\"habilidad\":\"Estudios\",\"desde\":\"07:30\",\"hasta\":\"10:30\"},{\"nombre\":\"Traslado a casa\",\"desde\":\"10:30\",\"min\":40},{\"nombre\":\"Desayuno\",\"hasta\":\"11:30\",\"min\":20}],\"ahora\":{\"nombre\":\"Trabajo Diario\",\"habilidad\":\"Trabajo\",\"min\":null,\"en\":0,\"detalle\":\"armar videos\"},\"planificar\":{\"fijos\":[{\"nombre\":\"Consulta Organizaciones\"}],\"bloques\":[{\"nombre\":\"Agencia IA\",\"habilidad\":\"Trabajo\",\"min\":60},{\"nombre\":\"Ejercicio\",\"habilidad\":\"Ejercicio\",\"min\":90,\"despues_de\":\"Almuerzo\"},{\"nombre\":\"Estudio Física\",\"habilidad\":\"Estudios\"}]},\"capacidad\":true,\"respuesta\":\"Anotado. Te armé el resto del día.\"}",
+    "'ahora me pongo a leer un rato y después estudio. Hasta las 12 de la noche, solo tengo que cenar, ¿cuántas horas realistas de estudio y trabajo? Tengo que contactar clientes y grabar videos, y estudiar física' -> {\"ahora\":{\"nombre\":\"Lectura\",\"habilidad\":\"Lectura\",\"en\":0},\"planificar\":{\"dormir\":\"00:00\",\"bloques\":[{\"nombre\":\"Estudio Física\",\"habilidad\":\"Estudios\"},{\"nombre\":\"Contactar clientes\",\"habilidad\":\"Trabajo\"},{\"nombre\":\"Grabar videos\",\"habilidad\":\"Trabajo\"}]},\"capacidad\":true}",
+    "'nivelalo un poco más con trabajo, que queden más parejos' -> {\"planificar\":{\"reparto\":{\"estudio\":1,\"trabajo\":1}},\"capacidad\":true,\"respuesta\":\"Listo, lo emparejé.\"}",
     "'ayer anduve 3 horas en bici, me lo anotás' -> {\"hecho\":[{\"nombre\":\"Ejercicio\",\"habilidad\":\"Ejercicio\",\"min\":180,\"detalle\":\"bicicleta\",\"fecha\":\"<fecha de ayer>\"}]}",
     "'dormí la siesta, media hora' -> {\"hecho\":[{\"nombre\":\"Siesta\",\"habilidad\":\"Sueño\",\"min\":30}]}",
     "FORMATO: {\"transcripcion\":\"\",\"hecho\":[],\"ahora\":null,\"despues\":[],\"fijos\":[],\"no_hace\":[],\"planificar\":null,\"corregir\":[],\"borrar\":[],\"fin_del_dia\":false,\"dormir\":null,\"estado\":[],\"recordatorios\":[],\"respuesta\":\"\"}"
