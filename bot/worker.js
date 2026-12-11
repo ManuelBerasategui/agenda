@@ -207,6 +207,10 @@ async function registrar(cx, it, s, e) {
   const cerca = (t) => Math.abs((conHora(t) ? ms(t.inicio) : s) - s);
   const cand = vivas(cx).filter((t) => !t.usado && parecido(t, nombre, hab) && (t.estado === "En progreso" || (!t.hecho && (!conHora(t) || ms(t.inicio) < Date.now() + 3 * 3600e3)) || (t.hecho && solapa(t) >= 0.5)))
     .sort((x, y) => ((y.estado === "En progreso") - (x.estado === "En progreso")) || ((y.hecho && solapa(y) >= 0.5) - (x.hecho && solapa(x) >= 0.5)) || (cerca(x) - cerca(y)));
+  /* "rendí informática 7:30 a 10:30" y había un "Recuperatorio Informática" fijo a esa hora: es eso mismo (no se crea otro bloque) */
+  const palabras = (x) => norm(x).split(/[^a-z0-9]+/).filter((w) => w.length >= 5 && !/estudio|trabajo|diario|clase|consulta/.test(w));
+  const mismaCosa = vivas(cx).filter((t) => !t.usado && !t.hecho && conHora(t) && (t.evento || FIJO_NOMBRE.test(t.nombre)) && t.habilidad === hab && solapa(t) >= 0.3 && palabras(t.nombre).some((w) => palabras(nombre + " " + (it.detalle || "")).includes(w)));
+  if (mismaCosa.length && !(cand[0] && cand[0].estado === "En progreso")) cand.unshift(mismaCosa.sort((x, y) => solapa(y) - solapa(x))[0]);
   const a = { inicio: aISO(s), fin: aISO(e), min, estado: "Hecho" };
   if (it.detalle) a.nota = it.detalle;
   let t = cand[0];
@@ -427,7 +431,13 @@ async function procesarDespues(cx, items, ahora) {
 
 async function procesarFijos(cx, items) {
   for (const it of items || []) {
-    if (!it || !it.nombre || !it.desde) continue;
+    if (!it || !it.nombre) continue;
+    if (!it.desde) {
+      const cerca = (await tareasDesde(cx.env, sumarDias(cx.dia, -3), sumarDias(cx.dia, 10))).filter((x) => x.inicio && (norm(x.nombre).includes(norm(it.nombre)) || norm(it.nombre).includes(norm(x.nombre)) || parecido(x, it.nombre, "")) && x.evento).sort((a, b) => ms(a.inicio) - ms(b.inicio));
+      if (cerca.length) cx.log.push("📌 " + cerca.map((x) => x.nombre + ": " + diaSemana(x.inicio.slice(0, 10)) + " " + x.inicio.slice(8, 10) + "/" + x.inicio.slice(5, 7) + (x.inicio.length > 10 ? " " + hm(ms(x.inicio)) : "")).join(" · ") + (cerca.some((x) => diaDe(x) === cx.dia) ? "" : cerca.every((x) => diaDe(x) < cx.dia) ? " (ya pasó, no es hoy)" : " (no es hoy)"));
+      else cx.log.push("❓ No tengo agendada " + it.nombre + ". Decime día y hora y la agendo.");
+      continue;
+    }
     const dia = it.fecha || cx.dia;
     const s = enHora(dia, it.desde), e = it.hasta ? enHora(dia, it.hasta) : s + (it.min || 60) * M;
     if (!(s < e)) continue;
@@ -833,6 +843,10 @@ function prompt(hoy, ahora, tareasHoy, totales, texto, hayAudio, fechaReal, prox
     "- 'Ahora hago X y en N minutos Y' o 'después, en N minutos, Y' = X dura N minutos (ahora.min = N) y Y va en despues.",
     "- despues: lo que dice que hace después, EN ORDEN: [{nombre, habilidad, min, antes, despues_de}]. 'estudiar informática full' -> [{nombre:'Estudio Informática', min:null}]. 'y después hábitos' -> {nombre:'Hábitos'} en ese lugar (el sistema pone meditar, lectura, inversiones y marca personal).",
     "- RESTRICCIONES (en despues, en ahora y en planificar.bloques): antes = 'HH:MM' o nombre de algo fijo ('el gimnasio antes de las 12' -> antes:'12:00'; 'antes de la llamada' -> antes:'Llamada con Cliengo'); despues_de = 'HH:MM' o nombre de algo fijo o de una comida ('informática después del pádel' -> despues_de:'Pádel'; 'después de almorzar' -> despues_de:'Almuerzo'; 'a la tarde' -> despues_de:'14:00'; 'a la noche' -> despues_de:'20:00'). El sistema las respeta siempre. La siesta no hace falta: va sola justo después del almuerzo.",
+    "- capacidad: true si pregunta cuántas horas puede meter de trabajo/estudio (el sistema calcula y responde con números exactos; vos no inventes horas en respuesta).",
+    "- RENDIR un examen/parcial/recuperatorio: va en hecho con el nombre del examen ('Recuperatorio Informática'), no como 'Estudio'. Si cuenta la mañana entera, registrá TODO lo que dice con horas: levantarse/ducha, traslado, el examen, el viaje de vuelta y la comida, cada uno por separado.",
+    "- Si nombra algo que ya está agendado sin decir la hora ('acordate que hoy tenemos la consulta de organizaciones') -> fijos:[{nombre}] SIN desde: el sistema busca cuándo es. NUNCA inventes horas para fijos.",
+    "- Varios trabajos distintos ('el negocio' y 'la agencia de IA') son bloques separados con su nombre: 'Trabajo Diario' (negocio) y 'Agencia IA' (habilidad Trabajo). 'a fondo', 'al máximo', 'todo lo posible' = min null.",
     "- ACTIVIDADES CON SALIDA: 'a las 17:20 me tengo que ir al pádel' / 'a las 15 salgo para la facu' = tres fijos: Traslado a <lugar> desde esa hora (30 min si no dice), la actividad cuando llega (pádel/fútbol/partido 90 min, gimnasio 90, clase o consulta lo que diga, si no 90) y Traslado a casa (30 min). Nunca omitas la actividad. Llamadas y reuniones: fijo con su hora (60 min si no dice la duración).",
     "- fijos: cosas con hora fija nuevas o cambiadas: [{nombre, habilidad, fecha (AAAA-MM-DD, por defecto hoy), desde 'HH:MM', hasta 'HH:MM' o min, nota}]. Ej. 'me voy al gimnasio a las 11:30' -> {nombre:'Ejercicio', habilidad:'Ejercicio', desde:'11:30', min:90}; 'a las 15:20 salgo para la facu' -> {nombre:'Traslado a la facultad', desde:'15:20', min:40}; 'el lunes tengo parcial de física en el aula 14' -> {nombre:'Parcial Física', fecha:..., desde:'08:00', min:120, nota:'Aula 14'} (si no da la hora, preguntala en respuesta).",
     "- no_hace: nombres de tareas de la agenda de hoy que dice que NO va a hacer hoy (ej. 'no voy al gimnasio' -> ['Ejercicio']).",
@@ -853,6 +867,7 @@ function prompt(hoy, ahora, tareasHoy, totales, texto, hayAudio, fechaReal, prox
     "Corrección larga con horas (lo que dice reemplaza lo que había): 'no, el trabajo de 6 a 6:30 no existió; física terminó 5:45, es el módulo de 4 a 5:45; de 5:45 a 7 social con mi primo; de 7 a 8:30 pádel; la cena borrala; 8:30 a 9 me bañé; 9 a 10:45 cené y preparé la compu; marca personal no la hice; recién 10 min de trabajo; ahora un módulo de física' -> {\"borrar\":[{\"nombre\":\"Trabajo Diario\",\"hora\":\"18:00\"},{\"nombre\":\"Cena\",\"hora\":\"19:00\"},{\"nombre\":\"Marca Personal\",\"hora\":\"20:30\"}],\"hecho\":[{\"nombre\":\"Estudio Física\",\"habilidad\":\"Estudios\",\"desde\":\"16:00\",\"hasta\":\"17:45\"},{\"nombre\":\"Social: con mi primo\",\"desde\":\"17:45\",\"hasta\":\"19:00\"},{\"nombre\":\"Social: pádel con mi primo\",\"desde\":\"19:00\",\"hasta\":\"20:30\"},{\"nombre\":\"Ducha\",\"desde\":\"20:30\",\"hasta\":\"21:00\"},{\"nombre\":\"Cena\",\"desde\":\"21:00\",\"hasta\":\"22:45\",\"detalle\":\"cené y preparé la compu\"},{\"nombre\":\"Trabajo Diario\",\"habilidad\":\"Trabajo\",\"min\":10}],\"ahora\":{\"nombre\":\"Estudio Física\",\"habilidad\":\"Estudios\",\"min\":75,\"en\":0}}. Usá SIEMPRE horas de 24 h para la tarde/noche ('6' de la tarde = 18:00).",
     "'agendame el jueves 10/12 18hs consulta de organizaciones y haceme acordar ese día a las 15hs de preguntarle al profe por mi regularidad' -> {\"fijos\":[{\"nombre\":\"Consulta Organizaciones\",\"habilidad\":\"Estudios\",\"fecha\":\"2026-12-10\",\"desde\":\"18:00\",\"min\":90}],\"recordatorios\":[{\"fecha\":\"2026-12-10\",\"hora\":\"15:00\",\"titulo\":\"Regularidad Organizaciones\",\"mensaje\":\"Manu, hoy a las 18 tenés la consulta de Organizaciones. Acordate de preguntarle al profe por tu condición de regularidad.\"}],\"respuesta\":\"Agendado.\"}",
     "'cómo estructuramos el día? ya estoy en casa, ya rendí física. Tengo que ir al gimnasio antes de las 12, 15:30 llamada con Cliengo y a las 17:20 me tengo que ir al pádel. Siesta de 20 minutos y después del pádel informática. Ahora me pongo con el negocio, redes sociales a full, y después hábitos' -> {\"ahora\":{\"nombre\":\"Trabajo Diario\",\"habilidad\":\"Trabajo\",\"min\":null,\"en\":0,\"detalle\":\"redes sociales\"},\"planificar\":{\"fijos\":[{\"nombre\":\"Llamada con Cliengo\",\"habilidad\":\"Trabajo\",\"desde\":\"15:30\",\"min\":60},{\"nombre\":\"Traslado a pádel\",\"desde\":\"17:20\",\"min\":30},{\"nombre\":\"Pádel\",\"habilidad\":\"Ejercicio\",\"desde\":\"17:50\",\"min\":90},{\"nombre\":\"Traslado a casa\",\"desde\":\"19:20\",\"min\":30}],\"bloques\":[{\"nombre\":\"Hábitos\"},{\"nombre\":\"Ejercicio\",\"habilidad\":\"Ejercicio\",\"min\":90,\"antes\":\"12:00\"},{\"nombre\":\"Siesta\",\"habilidad\":\"Sueño\",\"min\":20},{\"nombre\":\"Estudio Informática\",\"habilidad\":\"Estudios\",\"despues_de\":\"Pádel\"}]},\"respuesta\":\"Listo, te armé el día.\"}",
+    "(son las 11:48) 'me levanté 6:30, me bañé y fui a la facultad, llegué 7:30. Rendí informática hasta las 10:30. Volví en colectivo y entre eso y desayunar una hora. Ahora me pongo con el negocio a fondo, dame un bloque de una hora para la agencia de IA, gimnasio después de almorzar tipo 14:30, acordate que hoy tenemos la consulta de organizaciones, y después física, solo física hoy. ¿Cuántas horas de trabajo y estudio podemos meter?' -> {\"hecho\":[{\"nombre\":\"Ducha\",\"desde\":\"06:30\",\"min\":20},{\"nombre\":\"Traslado a la facultad\",\"hasta\":\"07:30\",\"min\":40},{\"nombre\":\"Recuperatorio Informática\",\"habilidad\":\"Estudios\",\"desde\":\"07:30\",\"hasta\":\"10:30\"},{\"nombre\":\"Traslado a casa\",\"desde\":\"10:30\",\"min\":40},{\"nombre\":\"Desayuno\",\"hasta\":\"11:30\",\"min\":20}],\"ahora\":{\"nombre\":\"Trabajo Diario\",\"habilidad\":\"Trabajo\",\"min\":null,\"en\":0,\"detalle\":\"armar videos\"},\"planificar\":{\"fijos\":[{\"nombre\":\"Consulta Organizaciones\"}],\"bloques\":[{\"nombre\":\"Agencia IA\",\"habilidad\":\"Trabajo\",\"min\":60},{\"nombre\":\"Ejercicio\",\"habilidad\":\"Ejercicio\",\"min\":90,\"despues_de\":\"Almuerzo\"},{\"nombre\":\"Estudio Física\",\"habilidad\":\"Estudios\"}]},\"capacidad\":true,\"respuesta\":\"Anotado. Te armé el resto del día.\"}",
     "'ayer anduve 3 horas en bici, me lo anotás' -> {\"hecho\":[{\"nombre\":\"Ejercicio\",\"habilidad\":\"Ejercicio\",\"min\":180,\"detalle\":\"bicicleta\",\"fecha\":\"<fecha de ayer>\"}]}",
     "'dormí la siesta, media hora' -> {\"hecho\":[{\"nombre\":\"Siesta\",\"habilidad\":\"Sueño\",\"min\":30}]}",
     "FORMATO: {\"transcripcion\":\"\",\"hecho\":[],\"ahora\":null,\"despues\":[],\"fijos\":[],\"no_hace\":[],\"planificar\":null,\"corregir\":[],\"borrar\":[],\"fin_del_dia\":false,\"dormir\":null,\"estado\":[],\"recordatorios\":[],\"respuesta\":\"\"}"
@@ -1035,6 +1050,8 @@ async function procesar(env, msg) {
       await guardar(c2);
       if (c2.log.length) cx.log.push("📅 " + diaSemana(f) + " " + f.slice(8) + "/" + f.slice(5, 7) + ":\n" + c2.log.join("\n"));
     }
+    /* si cuenta varias cosas para el resto del día (o pregunta cuánto puede meter), es armar el día */
+    if (!r.planificar && (((r.despues || []).length >= 2) || r.capacidad)) r.planificar = { bloques: [] };
     if (r.planificar && (!r.planificar.fecha || r.planificar.fecha === hoy)) {
       /* primero registra lo hecho, después arma el resto de hoy con todo lo que dijo */
       procesarBorrar(cx, r.borrar);
@@ -1098,6 +1115,12 @@ async function procesar(env, msg) {
     if (cxFinal.quitados.length) out += "\n⚠️ No entra hoy: " + cxFinal.quitados.join(", ") + "\n";
     const ag = agendaTexto(cxFinal, ahoraMs, cxFinal.planificando ? 30 : 8);
     if (ag && !soloAgenda) out += "\n📋 Lo que sigue:\n" + ag + "\n";
+    if (cxFinal.planificando || r.capacidad) {
+      const suma = (h, hecho) => vivas(cxFinal).filter((t) => t.habilidad === h && conHora(t) && !!t.hecho === hecho && !/sue[ñn]o/i.test(t.nombre)).reduce((a, t) => a + (hecho ? duracion(t) : Math.max(0, Math.round((ms(t.fin) - Math.max(ms(t.inicio), ahoraMs)) / M))), 0);
+      const hh2 = (m) => Math.floor(m / 60) + " h" + (m % 60 ? " " + (m % 60) + " min" : "");
+      const tP = suma("Trabajo", false), eP = suma("Estudios", false), tH = suma("Trabajo", true), eH = suma("Estudios", true);
+      out += "\n📊 En lo que queda del día: " + hh2(tP) + " de trabajo y " + hh2(eP) + " de estudio." + (tH + eH ? " Con lo que ya hiciste, el día cierra en " + hh2(tP + tH) + " de trabajo y " + hh2(eP + eH) + " de estudio." : "") + "\n";
+    }
     if (planOtroDia) out += "\n🗓️ " + diaSemana(planOtroDia.dia) + " " + planOtroDia.dia.slice(8) + "/" + planOtroDia.dia.slice(5, 7) + ":\n" + agendaTexto(planOtroDia, 0, 30) + "\n";
     if (r.fin_del_dia && !cxFinal.planificando) {
       try {

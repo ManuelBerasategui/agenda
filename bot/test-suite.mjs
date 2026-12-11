@@ -301,5 +301,26 @@ const s24 = uno("Siesta");
 check("siesta 13:20 en adelante", s24 && hora(s24.i) >= "13:20" && hora(s24.i) <= "13:35", hrs(s24));
 sinSuperposiciones();
 
+console.log("\n25) Caso real 11/12: mañana de examen contada de golpe + plan del resto + cuántas horas");
+reset();
+const T11 = "2026-12-11";
+await msg("2026-12-08", "20:27", { fijos: [{ nombre: "Consulta Organizaciones", habilidad: "Estudios", fecha: "2026-12-10", desde: "18:00", min: 60 }] });
+await msg("2026-12-10", "22:00", { fijos: [{ nombre: "Recuperatorio Informática", habilidad: "Estudios", fecha: T11, desde: "07:30", min: 90 }] });
+await cron(T11, "06:00", "0 9 * * *");
+const o25 = await msg(T11, "11:48", { hecho: [{ nombre: "Ducha", desde: "06:30", min: 20 }, { nombre: "Traslado a la facultad", hasta: "07:30", min: 40 }, { nombre: "Recuperatorio Informática", habilidad: "Estudios", desde: "07:30", hasta: "10:30" }, { nombre: "Traslado a casa", desde: "10:30", min: 40 }, { nombre: "Desayuno", hasta: "11:30", min: 20 }], ahora: { nombre: "Trabajo Diario", habilidad: "Trabajo", min: null, en: 0, detalle: "armar videos" }, planificar: { fijos: [{ nombre: "Consulta Organizaciones" }], bloques: [{ nombre: "Agencia IA", habilidad: "Trabajo", min: 60 }, { nombre: "Ejercicio", habilidad: "Ejercicio", min: 90, despues_de: "Almuerzo" }, { nombre: "Estudio Física", habilidad: "Estudios" }] }, capacidad: true });
+const D11 = () => rows().filter((r) => r.i.length > 10 && r.i.slice(0, 10) === T11).sort((a, b) => RealDate.parse(a.i) - RealDate.parse(b.i));
+console.log(D11().map((r) => "    " + hora(r.i) + "-" + hora(r.f) + " " + r.n + " [" + r.e + "]").join("\n"));
+const rec = D11().filter((r) => /Inform/.test(r.n));
+check("el examen es un solo bloque: Recuperatorio Informática 07:30–10:30 hecho", rec.length === 1 && rec[0].n === "Recuperatorio Informática" && hrs(rec[0]) === "07:30–10:30" && rec[0].e === "Hecho", rec.map(hrs).join(","));
+check("ducha, traslados y desayuno registrados", ["Ducha", "Traslado a la facultad", "Traslado a casa", "Desayuno"].every((n) => D11().some((r) => r.n === n && r.e === "Hecho")));
+check("no inventa una consulta hoy y avisa que era el jueves", !D11().some((r) => /Consulta/.test(r.n)) && /Consulta Organizaciones: jueves 10\/12 18:00 \(ya pasó, no es hoy\)/.test(o25), o25);
+check("no dice 'se pisa' con el examen", !/se pisa/.test(o25), o25);
+check("bloque de Agencia IA de 60", D11().some((r) => r.n === "Agencia IA" && r.m === 60));
+const al = D11().find((r) => r.n === "Almuerzo"), gy = D11().find((r) => r.n === "Ejercicio");
+check("gimnasio después del almuerzo", al && gy && RealDate.parse(gy.i) >= RealDate.parse(al.f), hrs(al) + " / " + hrs(gy));
+check("solo física como estudio", D11().filter((r) => r.h === "Estudios" && r.e !== "Hecho").every((r) => /F[ií]sica/.test(r.n)));
+check("responde cuántas horas de trabajo y estudio quedan", /📊 En lo que queda del día: \d+ h.* de trabajo y \d+ h.* de estudio/.test(o25), o25);
+sinSuperposiciones();
+
 console.log("\n" + (fallas ? "❌ " + fallas + " fallas" : "✅ TODO OK"));
 if (fallas) console.log(tabla());
