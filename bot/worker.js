@@ -819,6 +819,28 @@ async function estadisticas(env, hoy, dias) {
   const prom = {}; Object.keys(tot).forEach((k) => (prom[k] = Math.round(tot[k] / Math.max(1, diasReg.length))));
   return { dias_con_registro: diasReg, minutos_por_dia: por, total_minutos: tot, promedio_minutos_por_dia_registrado: prom };
 }
+/* Horas de estudio y trabajo en un período: total, promedio, día máximo y mínimo. Todo calculado por código, nunca por la IA. */
+async function informeHoras(env, hoy, dias) {
+  dias = Math.max(1, Math.min(365, Math.round(+dias || 7)));
+  const desde = sumarDias(hoy, -dias + 1), h = await horasPorActividad(env, desde, hoy);
+  const fechas = []; for (let i = 0; i < dias; i++) fechas.push(sumarDias(desde, i));
+  const hh2 = (m) => (m >= 60 ? Math.floor(m / 60) + " h" + (m % 60 ? " " + (m % 60) + " min" : "") : m + " min");
+  const dd = (f) => diaSemana(f).slice(0, 3) + " " + f.slice(8) + "/" + f.slice(5, 7);
+  const conReg = fechas.filter((f) => h.porDia[f] && Object.keys(h.porDia[f]).length);
+  const bloque = (k, titulo) => {
+    const v = fechas.map((f) => ({ f, m: (h.porDia[f] || {})[k] || 0 }));
+    const tot = v.reduce((a, x) => a + x.m, 0);
+    const reg = v.filter((x) => conReg.indexOf(x.f) >= 0);
+    const max = v.slice().sort((a, b) => b.m - a.m)[0], min = (reg.length ? reg : v).slice().sort((a, b) => a.m - b.m)[0];
+    return titulo + ": " + hh2(tot) + " en total\n  Promedio: " + hh2(Math.round(tot / dias)) + " por día" + (reg.length && reg.length < dias ? " (" + hh2(Math.round(tot / reg.length)) + " contando solo los " + reg.length + " días con registro)" : "") +
+      "\n  Máximo: " + hh2(max.m) + " (" + dd(max.f) + ")\n  Mínimo: " + hh2(min.m) + " (" + dd(min.f) + ")";
+  };
+  let txt = "📊 Últimos " + dias + " días (" + dd(desde) + " al " + dd(hoy) + "):\n" + bloque("Estudios", "📚 Estudio") + "\n" + bloque("Trabajo", "💼 Trabajo");
+  const mats = Object.keys(h.materias || {}).sort((a, b) => h.materias[b] - h.materias[a]);
+  if (mats.length) txt += "\n📚 Estudio por materia: " + mats.map((k) => k + " " + hh2(h.materias[k])).join(", ");
+  if (conReg.length < dias) txt += "\n(" + (dias - conReg.length) + " de esos días no tienen nada registrado; cuentan como 0)";
+  return txt;
+}
 /* Resumen del día para Telegram y para el prompt */
 function totalesDe(ts) {
   const out = {};
@@ -858,6 +880,7 @@ function prompt(hoy, ahora, tareasHoy, totales, texto, hayAudio, fechaReal, prox
     "- 'Ahora hago X y en N minutos Y' o 'después, en N minutos, Y' = X dura N minutos (ahora.min = N) y Y va en despues.",
     "- despues: lo que dice que hace después, EN ORDEN: [{nombre, habilidad, min, antes, despues_de}]. 'estudiar informática full' -> [{nombre:'Estudio Informática', min:null}]. 'y después hábitos' -> {nombre:'Hábitos'} en ese lugar (el sistema pone meditar, lectura, inversiones y marca personal).",
     "- RESTRICCIONES (en despues, en ahora y en planificar.bloques): antes = 'HH:MM' o nombre de algo fijo ('el gimnasio antes de las 12' -> antes:'12:00'; 'antes de la llamada' -> antes:'Llamada con Cliengo'); despues_de = 'HH:MM' o nombre de algo fijo o de una comida ('informática después del pádel' -> despues_de:'Pádel'; 'después de almorzar' -> despues_de:'Almuerzo'; 'a la tarde' -> despues_de:'14:00'; 'a la noche' -> despues_de:'20:00'). El sistema las respeta siempre. La siesta no hace falta: va sola justo después del almuerzo.",
+    "- horas_periodo: {dias: N} si pregunta cuántas horas estudió/trabajó en un período ('últimos 30 días' -> 30, 'esta semana' -> 7, 'este mes' -> 30). El sistema calcula total, promedio, máximo y mínimo exactos y los agrega: en respuesta NO pongas números, solo una frase corta de comentario.",
     "- capacidad: true si pregunta cuántas horas puede meter de trabajo/estudio (el sistema calcula y responde con números exactos; vos no inventes horas en respuesta).",
     "- RENDIR un examen/parcial/recuperatorio: va en hecho con el nombre del examen ('Recuperatorio Informática'), no como 'Estudio'. Si cuenta la mañana entera, registrá TODO lo que dice con horas: levantarse/ducha, traslado, el examen, el viaje de vuelta y la comida, cada uno por separado.",
     "- Si nombra algo que ya está agendado sin decir la hora ('acordate que hoy tenemos la consulta de organizaciones') -> fijos:[{nombre}] SIN desde: el sistema busca cuándo es. NUNCA inventes horas para fijos.",
@@ -1139,6 +1162,12 @@ async function procesar(env, msg) {
     const soloAgenda = !((r.hecho || []).length || r.ahora || (r.despues || []).length || (r.no_hace || []).length || (r.corregir || []).length || (r.borrar || []).length || (r.estado || []).length || r.planificar || r.fin_del_dia) && (r.fijos || []).every((x) => x && x.fecha && x.fecha !== hoy) && ((r.fijos || []).length || recs.length);
     if (cxFinal.log.length) out += "\n" + cxFinal.log.join("\n") + "\n";
     if (recs.length) out += "\n" + recs.join("\n") + "\n";
+    /* preguntas de horas de estudio/trabajo en un período: responde el código con números exactos */
+    let dPreg = r.horas_periodo && +r.horas_periodo.dias;
+    if (!dPreg && /(cu[aá]nt|horas|promedio|m[aá]ximo|m[ií]nimo)/i.test(texto) && /(estudi|trabaj)/i.test(texto) && /(d[ií]as|semana|mes|a[ñn]o)/i.test(texto) && !/hoy|queda/i.test(texto)) {
+      const m = texto.match(/(\d+)\s*d[ií]as/i); dPreg = m ? +m[1] : /mes/i.test(texto) ? 30 : /a[ñn]o/i.test(texto) ? 365 : 7;
+    }
+    if (dPreg) { try { out += "\n" + (await informeHoras(env, hoy, dPreg)) + "\n"; } catch (e) {} }
     if (cxFinal.sinTiempo) out += "\n⏳ No entra hoy (queda para mañana): " + Object.keys(cxFinal.sinTiempo).map((k) => k + " " + cxFinal.sinTiempo[k] + " min").join(", ") + "\n";
     if (cxFinal.quitados.length) out += "\n⚠️ No entra hoy: " + cxFinal.quitados.join(", ") + "\n";
     const ag = agendaTexto(cxFinal, ahoraMs, cxFinal.planificando ? 30 : 8);

@@ -338,5 +338,16 @@ const a2 = await cron("2026-12-11", "14:45", "*/5 * * * *");
 check("aviso 15 min antes", /En 15 minutos: Consulta Organizaciones/.test(a2), a2);
 check("no repite el de 15 min", (await cron("2026-12-11", "14:50", "*/5 * * * *")) === "");
 
+console.log("\n27) '¿Cuántas horas estudié y trabajé en los últimos 30 días? promedio, máximo y mínimo'");
+reset();
+await msg("2026-12-09", "12:00", { hecho: [{ nombre: "Estudio Física", habilidad: "Estudios", desde: "09:00", hasta: "12:00" }] });
+await msg("2026-12-10", "12:00", { hecho: [{ nombre: "Trabajo Diario", habilidad: "Trabajo", desde: "10:00", hasta: "11:30" }, { nombre: "Estudio Informática", habilidad: "Estudios", desde: "11:30", hasta: "12:00" }] });
+const o27 = await msg("2026-12-11", "16:27", { horas_periodo: { dias: 30 }, respuesta: "Ahí va." });
+console.log(o27);
+check("total de estudio 3 h 30 min", /📚 Estudio: 3 h 30 min en total/.test(o27));
+check("máximo de estudio el 09/12", /Máximo: 3 h \(mié 09\/12\)/.test(o27));
+check("trabajo 1 h 30 min", /💼 Trabajo: 1 h 30 min en total/.test(o27));
+check("promedio sobre 30 días", /Promedio: 7 min por día/.test(o27));
+
 console.log("\n" + (fallas ? "❌ " + fallas + " fallas" : "✅ TODO OK"));
 if (fallas) console.log(tabla());
