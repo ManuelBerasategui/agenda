@@ -319,7 +319,7 @@ check("bloque de Agencia IA de 60", D11().some((r) => r.n === "Agencia IA" && r.
 const al = D11().find((r) => r.n === "Almuerzo"), gy = D11().find((r) => r.n === "Ejercicio");
 check("gimnasio después del almuerzo", al && gy && RealDate.parse(gy.i) >= RealDate.parse(al.f), hrs(al) + " / " + hrs(gy));
 check("solo física como estudio", D11().filter((r) => r.h === "Estudios" && r.e !== "Hecho").every((r) => /F[ií]sica/.test(r.n)));
-check("responde cuántas horas de trabajo y estudio quedan", /📊 En lo que queda del día: \d+ h.* de trabajo y \d+ h.* de estudio/.test(o25), o25);
+check("responde cuántas horas de trabajo y estudio quedan", /📊 Hoy ya hiciste: [\s\S]*Lo que queda planificado: [\s\S]*Si cumplís todo/.test(o25), o25);
 sinSuperposiciones();
 
 console.log("\n26) Reprogramar un evento lo MUEVE (no lo duplica) y avisa 1 h y 15 min antes");
@@ -363,7 +363,7 @@ check("bloques de contactar clientes y grabar videos", D11().some((r) => r.n ===
 check("nada de 'Estudio' a secas: es Física", !D11().some((r) => r.n === "Estudio") && D11().some((r) => r.n === "Estudio Física" && r.e === "Pendientes"));
 const sum = (h) => D11().filter((r) => r.h === h).reduce((a, r) => a + r.m, 0);
 check("el día queda parejo (trabajo y estudio a menos de 1 h 30 de diferencia)", Math.abs(sum("Estudios") - sum("Trabajo")) <= 90, "estudio " + sum("Estudios") + " / trabajo " + sum("Trabajo"));
-check("dice las horas", /📊 En lo que queda del día/.test(o28));
+check("dice las horas", /📊 Hoy ya hiciste/.test(o28));
 console.log(D11().filter((r) => r.e !== "Hecho").map((r) => "    " + hora(r.i) + "-" + hora(r.f) + " " + r.n).join("\n"));
 const o28b = await msg(T11, "16:45", { planificar: { reparto: { estudio: 1, trabajo: 2 } }, capacidad: true });
 check("'más trabajo' cambia el reparto: ahora hay más trabajo que estudio en el día", sum("Trabajo") > sum("Estudios"), "estudio " + sum("Estudios") + " / trabajo " + sum("Trabajo"));

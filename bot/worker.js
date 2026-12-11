@@ -648,7 +648,7 @@ function reordenar(cx, desdeMs, limiteForzado) {
   const items = flex.map((t, k) => {
     const c = comidaDe(t.nombre), tg = tags(t);
     const it = { t, dur: duracion(t) * M, comida: !!c, siesta: /siesta/i.test(t.nombre), partible: !c && (t.habilidad === "Estudios" || t.habilidad === "Trabajo") && !FIJO_NOMBRE.test(t.nombre), desde: 0, hasta: Infinity, orden: k, primero: t.id === cx.primero };
-    if (c && c !== "desayuno") { it.pref = enHora(cx.dia, hh(COMIDA[c])); it.desde = it.pref - (c === "merienda" ? 30 : 60) * M; it.hasta = enHora(cx.dia, c === "cena" ? "23:30" : c === "almuerzo" ? "16:00" : "19:00") + it.dur; }
+    if (c && c !== "desayuno") { it.pref = enHora(cx.dia, hh(COMIDA[c])); it.desde = it.pref - (c === "merienda" ? 30 : 60) * M; it.hasta = enHora(cx.dia, c === "cena" ? "23:30" : c === "almuerzo" ? "16:00" : "20:00") + it.dur; if (!cx.planificando && (cx.prioridad.indexOf(t.id) >= 0 || cx.anclados.has(t.id))) it.hasta = Infinity; }
     if (c === "desayuno") it.hasta = enHora(cx.dia, "12:00") + it.dur;
     if (it.siesta) { it.hasta = enHora(cx.dia, "18:30"); it.sinAlmuerzo = enHora(cx.dia, "13:30"); if (!tg.despues) tg.despues = "Almuerzo"; }
     if (tg.antes) { const v = resolver(cx, tg.antes, "antes", esFija); if (v != null) it.hasta = v; }
@@ -1209,9 +1209,12 @@ async function procesar(env, msg) {
     if (ag && !soloAgenda) out += "\n📋 Lo que sigue:\n" + ag + "\n";
     if (cxFinal.planificando || r.capacidad) {
       const suma = (h, hecho) => vivas(cxFinal).filter((t) => t.habilidad === h && conHora(t) && !!t.hecho === hecho && !/sue[ñn]o/i.test(t.nombre)).reduce((a, t) => a + (hecho ? duracion(t) : Math.max(0, Math.round((ms(t.fin) - Math.max(ms(t.inicio), ahoraMs)) / M))), 0);
-      const hh2 = (m) => Math.floor(m / 60) + " h" + (m % 60 ? " " + (m % 60) + " min" : "");
+      const hh2 = (m) => (m < 60 ? m + " min" : Math.floor(m / 60) + " h" + (m % 60 ? " " + (m % 60) + " min" : ""));
       const tP = suma("Trabajo", false), eP = suma("Estudios", false), tH = suma("Trabajo", true), eH = suma("Estudios", true);
-      out += "\n📊 En lo que queda del día: " + hh2(tP) + " de trabajo y " + hh2(eP) + " de estudio." + (tH + eH ? " Con lo que ya hiciste, el día cierra en " + hh2(tP + tH) + " de trabajo y " + hh2(eP + eH) + " de estudio." : "") + "\n";
+      const detalleE = vivas(cxFinal).filter((t) => t.habilidad === "Estudios" && t.hecho && conHora(t) && (t.evento || /parcial|recuperatorio|examen|final|cursada|clase|consulta/i.test(t.nombre))).map((t) => t.nombre + " " + hh2(duracion(t)));
+      out += "\n📊 Hoy ya hiciste: " + hh2(eH) + " de estudio" + (detalleE.length ? " (incluye " + detalleE.join(", ") + ")" : "") + " y " + hh2(tH) + " de trabajo." +
+        "\nLo que queda planificado: " + hh2(eP) + " de estudio y " + hh2(tP) + " de trabajo." +
+        "\nSi cumplís todo, el día cierra en " + hh2(eP + eH) + " de estudio y " + hh2(tP + tH) + " de trabajo.\n";
     }
     if (planOtroDia) out += "\n🗓️ " + diaSemana(planOtroDia.dia) + " " + planOtroDia.dia.slice(8) + "/" + planOtroDia.dia.slice(5, 7) + ":\n" + agendaTexto(planOtroDia, 0, 30) + "\n";
     if (r.fin_del_dia && !cxFinal.planificando) {
