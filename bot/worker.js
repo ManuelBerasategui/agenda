@@ -69,7 +69,7 @@ async function tareasDesde(env, desde, hasta, conRec) {
       sorts: [{ property: "Fecha Inicio", direction: "ascending" }]
     });
     out = out.concat(j.results.map(leerTarea)); cursor = j.has_more ? j.next_cursor : null;
-  } while (cursor && out.length < 400);
+  } while (cursor && out.length < 2500);
   return conRec ? out : out.filter((t) => !/^\[recordatorio\]/.test(t.desc || ""));
 }
 const aISO = (ms) => new Date(ms - 3 * 3600e3).toISOString().slice(0, 16) + ":00" + TZ;
@@ -390,8 +390,10 @@ function procesarBorrar(cx, items) {
 }
 /* Lo que arranca ahora (o en N minutos) */
 async function ultimaLectura(env, hoy) {
-  const ts = (await tareasDesde(env, sumarDias(hoy, -90), hoy)).filter((t) => /📖/.test(t.desc || "")).sort((a, b) => String(b.inicio).localeCompare(String(a.inicio)));
-  return ts[0] ? (ts[0].desc.match(/📖[^·\[]*/) || [""])[0].trim() + " (" + diaSemana(diaDe(ts[0])) + " " + diaDe(ts[0]).slice(8) + "/" + diaDe(ts[0]).slice(5, 7) + ")" : null;
+  /* consulta directa (la más reciente con 📖), sin depender de cuántas tareas haya en el medio */
+  const j = await notion(env, "databases/" + DB + "/query", "POST", { page_size: 5, filter: { property: "Descripción", rich_text: { contains: "📖" } }, sorts: [{ property: "Fecha Inicio", direction: "descending" }] });
+  const t = (j.results || []).map(leerTarea)[0];
+  return t ? (t.desc.match(/📖[^·\[]*/) || [""])[0].trim() + (t.inicio ? " (" + diaSemana(diaDe(t)) + " " + diaDe(t).slice(8) + "/" + diaDe(t).slice(5, 7) + ")" : "") : null;
 }
 async function procesarAhora(cx, it, ahora) {
   if (it && it.nombre && habDe(it.nombre, it.habilidad) === "Lectura") { try { const u = await ultimaLectura(cx.env, cx.dia); if (u) cx.log.push("📖 Venías por: " + u); } catch (e) {} }
@@ -1227,6 +1229,7 @@ async function procesar(env, msg) {
     if (!dPreg && /(cu[aá]nt|horas|promedio|m[aá]ximo|m[ií]nimo)/i.test(texto) && /(estudi|trabaj)/i.test(texto) && /(d[ií]as|semana|mes|a[ñn]o)/i.test(texto) && !/hoy|queda/i.test(texto)) {
       const m = texto.match(/(\d+)\s*d[ií]as/i); dPreg = m ? +m[1] : /mes/i.test(texto) ? 30 : /a[ñn]o/i.test(texto) ? 365 : 7;
     }
+    if (/p[aá]gina|en qu[eé] parte|d[oó]nde (me )?qued/i.test(texto) && /qued|iba|voy/i.test(texto)) { try { const u = await ultimaLectura(env, hoy); out = (u ? "📖 Te quedaste en: " + u : "📖 Todavía no tengo anotada ninguna página.") + "\n" + out.replace(/^.*(no tengo|no encuentro).*p[aá]gina.*\n?/im, ""); } catch (e) {} }
     if (dPreg) { try { out += "\n" + (await informeHoras(env, hoy, dPreg)) + "\n"; } catch (e) {} }
     if (cxFinal.sinTiempo) out += "\n⏳ No entra hoy (queda para mañana): " + Object.keys(cxFinal.sinTiempo).map((k) => k + " " + cxFinal.sinTiempo[k] + " min").join(", ") + "\n";
     if (cxFinal.quitados.length) out += "\n⚠️ No entra hoy: " + cxFinal.quitados.join(", ") + "\n";

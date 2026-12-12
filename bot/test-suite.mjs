@@ -6,6 +6,7 @@ let DB = [], nid = 1, Q = [], sent = [], MOVS = [];
 const page = (p) => { const pr = JSON.parse(JSON.stringify(p.props)); if (pr.Nombre) pr.Nombre.title.forEach((x) => (x.plain_text = x.text.content)); if (pr["Descripción"]) pr["Descripción"].rich_text.forEach((x) => (x.plain_text = x.text.content)); return { id: p.id, properties: pr }; };
 globalThis.fetch = async (u, o) => {
   u = String(u); const J = (x) => new Response(JSON.stringify(x)); const body = o && o.body ? JSON.parse(o.body) : null;
+  if (u.endsWith("/query") && body.filter.property === "Descripción" && body.filter.rich_text.contains) { const c = body.filter.rich_text.contains; const L = DB.filter((p) => !p.archived && p.props["Descripción"] && p.props["Descripción"].rich_text.map((x) => x.text.content).join("").includes(c)).sort((a, b) => String(b.props["Fecha Inicio"] ? b.props["Fecha Inicio"].date.start : "").localeCompare(String(a.props["Fecha Inicio"] ? a.props["Fecha Inicio"].date.start : ""))); return J({ results: L.slice(0, body.page_size || 100).map(page), has_more: false }); }
   if (u.endsWith("/query") && body.filter.property === "Descripción") { const sw = body.filter.rich_text.starts_with; return J({ results: DB.filter((p) => !p.archived && p.props["Descripción"] && p.props["Descripción"].rich_text.map((x) => x.text.content).join("").startsWith(sw)).map(page), has_more: false }); }
   if (u.endsWith("/query")) { const f = body.filter.and, d1 = f[0].date.on_or_after, d2 = f[1].date.on_or_before; return J({ results: DB.filter((p) => !p.archived && p.props["Fecha Inicio"] && (() => { const d = p.props["Fecha Inicio"].date.start.slice(0, 10); return d >= d1 && d <= d2; })()).map(page), has_more: false }); }
   if (u.endsWith("/v1/pages") && o.method === "POST" && body.parent && String(body.parent.database_id).startsWith("429dd23d")) { MOVS.push(body); return J({ id: "m" + MOVS.length }); }
@@ -19,7 +20,7 @@ fs.writeFileSync("/tmp/suite_w.mjs", fs.readFileSync("/home/claude/agenda-repo/b
 const W = (await import("/tmp/suite_w.mjs")).default;
 const env = { TELEGRAM_TOKEN: "T", NOTION_TOKEN: "N", GEMINI_KEY: "G", WEBHOOK_SECRET: "S", ALLOWED_CHAT_ID: "1" };
 const HAB = { "302dd23d-90e3-80ce-ba48-e8c2769cee44": "Estudios", "30edd23d-90e3-8043-b189-dcbda6a3d20f": "Trabajo", "302dd23d-90e3-80e3-99dc-f4ce6e8dbda8": "Lectura", "3cddd23d-90e3-8086-a032-c446ac8ab3fe": "Sueño", "302dd23d-90e3-8002-83b7-cfab600d68fa": "Ejercicio", "302dd23d-90e3-80f5-a84c-c2eb30e389ab": "Finanzas", "302dd23d-90e3-80d0-ae73-edf8d5d8f0a8": "Espiritual", "3b8dd23d-90e3-8044-a8be-d753d9a28e26": "Marca Personal" };
-async function msg(dia, hora, gem) { NOW = RealDate.parse(dia + "T" + hora + ":00-03:00"); Q.push(gem); sent = []; await W.fetch(new Request("https://x/telegram", { method: "POST", headers: { "X-Telegram-Bot-Api-Secret-Token": "S" }, body: JSON.stringify({ message: { chat: { id: 1 }, date: NOW / 1000, text: "x" } }) }), env, { waitUntil() {} }); return sent.join("\n"); }
+async function msg(dia, hora, gem, texto) { NOW = RealDate.parse(dia + "T" + hora + ":00-03:00"); Q.push(gem); sent = []; await W.fetch(new Request("https://x/telegram", { method: "POST", headers: { "X-Telegram-Bot-Api-Secret-Token": "S" }, body: JSON.stringify({ message: { chat: { id: 1 }, date: NOW / 1000, text: texto || "x" } }) }), env, { waitUntil() {} }); return sent.join("\n"); }
 async function cron(dia, hora, c) { NOW = RealDate.parse(dia + "T" + hora + ":00-03:00"); sent = []; let p; await W.scheduled({ cron: c }, env, { waitUntil(x) { p = x; } }); await p; return sent.join("\n"); }
 const rows = () => DB.filter((p) => !p.archived).map((p) => ({ n: p.props.Nombre.title[0].text.content, e: p.props.Estado ? p.props.Estado.status.name : "", m: p.props["Duración (min)"] ? p.props["Duración (min)"].number : 0, i: p.props["Fecha Inicio"] ? p.props["Fecha Inicio"].date.start : "", f: p.props["Fecha Fin"] ? p.props["Fecha Fin"].date.start : "", h: p.props.Habilidad && p.props.Habilidad.relation[0] ? HAB[p.props.Habilidad.relation[0].id] : "", pen: p.props.Penalizado && p.props.Penalizado.checkbox }));
 let fallas = 0;
@@ -377,6 +378,8 @@ reset();
 await msg(T11, "17:03", { hecho: [{ nombre: "Lectura", habilidad: "Lectura", min: 20, libro: { titulo: "Zero to One", pagina: 43 } }], ahora: { nombre: "Estudio Física", habilidad: "Estudios", en: 0 } });
 check("la lectura guarda libro y página", DB.some((p) => /📖 Zero to One — pág\. 43/.test((p.props["Descripción"] || { rich_text: [] }).rich_text.map((x) => x.text.content).join(""))));
 const o29 = await msg("2026-12-12", "10:00", { ahora: { nombre: "Lectura", habilidad: "Lectura", en: 0 } });
+const o29b = await msg("2026-12-12", "13:33", { respuesta: "No tengo registrada la última página." }, "en que pagina me quede");
+check("'en qué página me quedé' responde con el dato y no con 'no tengo'", /Te quedaste en: 📖 Zero to One — pág\. 43/.test(o29b) && !/No tengo registrada/.test(o29b), o29b);
 check("al volver a leer le dice dónde quedó", /Venías por: 📖 Zero to One — pág\. 43 \(viernes 11\/12\)/.test(o29), o29);
 
 console.log("\n30) Gastos van a Movimientos, no a la agenda");
