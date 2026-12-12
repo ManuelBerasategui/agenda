@@ -2,12 +2,13 @@
 import fs from "fs";
 const RealDate = Date; let NOW = 0;
 globalThis.Date = class extends RealDate { constructor(...a) { if (a.length) super(...a); else super(NOW); } static now() { return NOW; } static parse(x) { return RealDate.parse(x); } };
-let DB = [], nid = 1, Q = [], sent = [];
+let DB = [], nid = 1, Q = [], sent = [], MOVS = [];
 const page = (p) => { const pr = JSON.parse(JSON.stringify(p.props)); if (pr.Nombre) pr.Nombre.title.forEach((x) => (x.plain_text = x.text.content)); if (pr["Descripción"]) pr["Descripción"].rich_text.forEach((x) => (x.plain_text = x.text.content)); return { id: p.id, properties: pr }; };
 globalThis.fetch = async (u, o) => {
   u = String(u); const J = (x) => new Response(JSON.stringify(x)); const body = o && o.body ? JSON.parse(o.body) : null;
   if (u.endsWith("/query") && body.filter.property === "Descripción") { const sw = body.filter.rich_text.starts_with; return J({ results: DB.filter((p) => !p.archived && p.props["Descripción"] && p.props["Descripción"].rich_text.map((x) => x.text.content).join("").startsWith(sw)).map(page), has_more: false }); }
   if (u.endsWith("/query")) { const f = body.filter.and, d1 = f[0].date.on_or_after, d2 = f[1].date.on_or_before; return J({ results: DB.filter((p) => !p.archived && p.props["Fecha Inicio"] && (() => { const d = p.props["Fecha Inicio"].date.start.slice(0, 10); return d >= d1 && d <= d2; })()).map(page), has_more: false }); }
+  if (u.endsWith("/v1/pages") && o.method === "POST" && body.parent && String(body.parent.database_id).startsWith("429dd23d")) { MOVS.push(body); return J({ id: "m" + MOVS.length }); }
   if (u.endsWith("/v1/pages") && o.method === "POST") { const p = { id: "p" + nid++, props: body.properties }; DB.push(p); return J({ id: p.id }); }
   if (u.includes("/v1/pages/") && o.method === "PATCH") { const p = DB.find((x) => x.id === u.split("/pages/")[1]); if (body.archived) p.archived = true; else Object.assign(p.props, body.properties); return J({}); }
   if (u.includes("generativelanguage")) { const r = Q.shift() || { respuesta: "Bien." }; return J({ candidates: [{ content: { parts: [{ text: JSON.stringify(r) }] } }] }); }
@@ -32,7 +33,7 @@ function sinSuperposiciones() {
 const hechoMin = (h, dia) => rows().filter((r) => r.e === "Hecho" && r.h === h && (!dia || (r.i.length > 10 ? (() => { const d = new RealDate(RealDate.parse(r.i) - 3 * 3600e3); const hh = d.getUTCHours(); const f = d.toISOString().slice(0, 10); return hh < 5 ? new RealDate(RealDate.parse(f) - 864e5).toISOString().slice(0, 10) === dia : f === dia; })() : r.i === dia))).reduce((a, r) => a + r.m, 0);
 const hora = (s) => s.length > 10 ? new RealDate(RealDate.parse(s) - 3 * 3600e3).toISOString().slice(11, 16) : s;
 const buscar = (n, est) => rows().filter((r) => r.n === n && (!est || r.e === est));
-const reset = () => { DB = []; nid = 1; Q = []; };
+const reset = () => { DB = []; nid = 1; Q = []; MOVS = []; };
 const tabla = () => rows().filter((r) => r.i.length > 10).sort((a, b) => (a.i < b.i ? -1 : 1)).map((r) => "    " + hora(r.i) + "-" + hora(r.f) + " " + r.n + " [" + r.e + "] " + r.m).join("\n");
 const D = "2026-11-30", D2 = "2026-12-01";
 
@@ -377,6 +378,14 @@ await msg(T11, "17:03", { hecho: [{ nombre: "Lectura", habilidad: "Lectura", min
 check("la lectura guarda libro y página", DB.some((p) => /📖 Zero to One — pág\. 43/.test((p.props["Descripción"] || { rich_text: [] }).rich_text.map((x) => x.text.content).join(""))));
 const o29 = await msg("2026-12-12", "10:00", { ahora: { nombre: "Lectura", habilidad: "Lectura", en: 0 } });
 check("al volver a leer le dice dónde quedó", /Venías por: 📖 Zero to One — pág\. 43 \(viernes 11\/12\)/.test(o29), o29);
+
+console.log("\n30) Gastos van a Movimientos, no a la agenda");
+reset();
+const o30 = await msg("2026-12-12", "09:33", { gastos: [{ concepto: "Gimnasio", monto: 39000, fecha: "2026-12-09", tipo: "Gasto", categoria: "Salud" }, { concepto: "Pádel", monto: "15.000", fecha: "2026-12-09", categoria: "Ocio" }], respuesta: "Anotado." });
+const movs = MOVS;
+check("dos movimientos en la base Movimientos", movs.length === 2 && movs[0].properties.Monto.number === 39000 && movs[1].properties.Monto.number === 15000 && movs[0].properties.Fecha.date.start === "2026-12-09", JSON.stringify(movs.map((m) => m.properties.Monto)));
+check("no crea ninguna tarea", rows().length === 0, rows().map((r) => r.n).join(","));
+check("confirma sin lista de agenda", /Gimnasio: \$39\.000/.test(o30) && !/Lo que sigue/.test(o30), o30);
 
 console.log("\n" + (fallas ? "❌ " + fallas + " fallas" : "✅ TODO OK"));
 if (fallas) console.log(tabla());

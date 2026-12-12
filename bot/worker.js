@@ -913,6 +913,7 @@ function prompt(hoy, ahora, tareasHoy, totales, texto, hayAudio, fechaReal, prox
     "- Tareas de trabajo concretas que nombra ('contactar clientes', 'grabar videos') van como bloques propios en planificar.bloques con habilidad Trabajo y min si lo dice (si no, null).",
     "- 'hasta las 12 de la noche' / 'hasta que me acueste a las X' -> planificar.dormir con esa hora.",
     "- LIBRO: si dice qué libro lee o en qué página quedó, poné en ese item de hecho (o ahora) libro:{titulo, pagina}. Ej. 'me quedé en la página 43 de Zero to One' -> libro:{titulo:'Zero to One', pagina:43}. Si pregunta en qué página quedó, respondé con stats.ultima_lectura.",
+    "- gastos: plata que gastó, cobró o invirtió: [{concepto, monto (número, sin puntos: 39000), fecha AAAA-MM-DD (por defecto hoy; '9/12' -> esa fecha), tipo: Gasto|Ingreso|Inversión|Reembolso|Transferencia propia, categoria: Comida|Transporte|Servicios|Suscripciones|Salud|Facultad|Negocio|Inversiones|Ocio|Compras|Ingreso negocio|Otros|Deudas|Asados (gimnasio -> Salud, pádel/salidas -> Ocio, SUBE/colectivo -> Transporte), cuenta: Mercado Pago|Banco|Efectivo si lo dice}]. Un gasto NO es una actividad: no lo pongas en hecho ni crees bloques de 'Compras'.",
     "- capacidad: true si pregunta cuántas horas puede meter de trabajo/estudio (el sistema calcula y responde con números exactos; vos no inventes horas en respuesta).",
     "- RENDIR un examen/parcial/recuperatorio: va en hecho con el nombre del examen ('Recuperatorio Informática'), no como 'Estudio'. Si cuenta la mañana entera, registrá TODO lo que dice con horas: levantarse/ducha, traslado, el examen, el viaje de vuelta y la comida, cada uno por separado.",
     "- Si nombra algo que ya está agendado sin decir la hora ('acordate que hoy tenemos la consulta de organizaciones') -> fijos:[{nombre}] SIN desde: el sistema busca cuándo es. NUNCA inventes horas para fijos.",
@@ -940,6 +941,7 @@ function prompt(hoy, ahora, tareasHoy, totales, texto, hayAudio, fechaReal, prox
     "(son las 11:48) 'me levanté 6:30, me bañé y fui a la facultad, llegué 7:30. Rendí informática hasta las 10:30. Volví en colectivo y entre eso y desayunar una hora. Ahora me pongo con el negocio a fondo, dame un bloque de una hora para la agencia de IA, gimnasio después de almorzar tipo 14:30, acordate que hoy tenemos la consulta de organizaciones, y después física, solo física hoy. ¿Cuántas horas de trabajo y estudio podemos meter?' -> {\"hecho\":[{\"nombre\":\"Ducha\",\"desde\":\"06:30\",\"min\":20},{\"nombre\":\"Traslado a la facultad\",\"hasta\":\"07:30\",\"min\":40},{\"nombre\":\"Recuperatorio Informática\",\"habilidad\":\"Estudios\",\"desde\":\"07:30\",\"hasta\":\"10:30\"},{\"nombre\":\"Traslado a casa\",\"desde\":\"10:30\",\"min\":40},{\"nombre\":\"Desayuno\",\"hasta\":\"11:30\",\"min\":20}],\"ahora\":{\"nombre\":\"Trabajo Diario\",\"habilidad\":\"Trabajo\",\"min\":null,\"en\":0,\"detalle\":\"armar videos\"},\"planificar\":{\"fijos\":[{\"nombre\":\"Consulta Organizaciones\"}],\"bloques\":[{\"nombre\":\"Agencia IA\",\"habilidad\":\"Trabajo\",\"min\":60},{\"nombre\":\"Ejercicio\",\"habilidad\":\"Ejercicio\",\"min\":90,\"despues_de\":\"Almuerzo\"},{\"nombre\":\"Estudio Física\",\"habilidad\":\"Estudios\"}]},\"capacidad\":true,\"respuesta\":\"Anotado. Te armé el resto del día.\"}",
     "'ahora me pongo a leer un rato y después estudio. Hasta las 12 de la noche, solo tengo que cenar, ¿cuántas horas realistas de estudio y trabajo? Tengo que contactar clientes y grabar videos, y estudiar física' -> {\"ahora\":{\"nombre\":\"Lectura\",\"habilidad\":\"Lectura\",\"en\":0},\"planificar\":{\"dormir\":\"00:00\",\"bloques\":[{\"nombre\":\"Estudio Física\",\"habilidad\":\"Estudios\"},{\"nombre\":\"Contactar clientes\",\"habilidad\":\"Trabajo\"},{\"nombre\":\"Grabar videos\",\"habilidad\":\"Trabajo\"}]},\"capacidad\":true}",
     "'nivelalo un poco más con trabajo, que queden más parejos' -> {\"planificar\":{\"reparto\":{\"estudio\":1,\"trabajo\":1}},\"capacidad\":true,\"respuesta\":\"Listo, lo emparejé.\"}",
+    "'anotame que el 9/12 gasté 39.000 pesos en el gimnasio y 15.000 en el pádel' -> {\"gastos\":[{\"concepto\":\"Gimnasio\",\"monto\":39000,\"fecha\":\"2026-12-09\",\"tipo\":\"Gasto\",\"categoria\":\"Salud\"},{\"concepto\":\"Pádel\",\"monto\":15000,\"fecha\":\"2026-12-09\",\"tipo\":\"Gasto\",\"categoria\":\"Ocio\"}],\"respuesta\":\"Anotado.\"}",
     "'ayer anduve 3 horas en bici, me lo anotás' -> {\"hecho\":[{\"nombre\":\"Ejercicio\",\"habilidad\":\"Ejercicio\",\"min\":180,\"detalle\":\"bicicleta\",\"fecha\":\"<fecha de ayer>\"}]}",
     "'dormí la siesta, media hora' -> {\"hecho\":[{\"nombre\":\"Siesta\",\"habilidad\":\"Sueño\",\"min\":30}]}",
     "FORMATO: {\"transcripcion\":\"\",\"hecho\":[],\"ahora\":null,\"despues\":[],\"fijos\":[],\"no_hace\":[],\"planificar\":null,\"corregir\":[],\"borrar\":[],\"fin_del_dia\":false,\"dormir\":null,\"estado\":[],\"recordatorios\":[],\"respuesta\":\"\"}"
@@ -1028,6 +1030,26 @@ async function conCloudflareAI(env, mkPrompt, texto, audioB64) {
   r.respuesta = (r.respuesta || "Listo.") + " (usé el plan B porque Google estaba saturado)";
   return r;
 }
+/* ---------- Gastos e ingresos: van a la base Movimientos (Finanzas), nunca a la agenda ---------- */
+const MOV_DB = "429dd23d90e381d69083f9f1d7ba9211";
+const CATS = ["Comida", "Transporte", "Servicios", "Suscripciones", "Salud", "Facultad", "Negocio", "Inversiones", "Ocio", "Compras", "Ingreso negocio", "Otros", "Haberes y pensión", "Deudas", "Asados"];
+async function registrarGastos(env, items, hoy) {
+  const out = [];
+  for (const g of items || []) {
+    const monto = Math.round(+String(g && g.monto != null ? g.monto : "").replace(/[^\d.,-]/g, "").replace(/\.(?=\d{3})/g, "").replace(",", "."));
+    if (!g || !g.concepto || !(monto > 0)) continue;
+    const fecha = /^\d{4}-\d{2}-\d{2}$/.test(g.fecha || "") ? g.fecha : hoy;
+    const tipo = ["Gasto", "Ingreso", "Transferencia propia", "Inversión", "Reembolso"].includes(g.tipo) ? g.tipo : "Gasto";
+    const cat = CATS.includes(g.categoria) ? g.categoria : tipo === "Inversión" ? "Inversiones" : "Otros";
+    const props = { "Concepto": { title: [{ text: { content: String(g.concepto).slice(0, 200) } }] }, "Monto": { number: monto }, "Fecha": { date: { start: fecha } }, "Tipo": { select: { name: tipo } }, "Categoría": { select: { name: cat } }, "Origen": { select: { name: "Telegram" } } };
+    if (["Mercado Pago", "Banco", "Efectivo"].includes(g.cuenta)) props["Cuenta"] = { select: { name: g.cuenta } };
+    if (g.nota) props["Nota"] = { rich_text: [{ text: { content: String(g.nota).slice(0, 500) } }] };
+    await notion(env, "pages", "POST", { parent: { database_id: MOV_DB }, properties: props });
+    out.push((tipo === "Ingreso" ? "💰 " : "💸 ") + g.concepto + ": $" + monto.toLocaleString("es-AR") + " (" + cat + ", " + fecha.slice(8) + "/" + fecha.slice(5, 7) + ")");
+  }
+  return out;
+}
+
 /* ---------- Recordatorios: un mensaje único, en el día y la hora que pide ---------- */
 async function crearRecordatorios(env, items, hoy, ahoraMs) {
   const out = [];
@@ -1194,7 +1216,10 @@ async function procesar(env, msg) {
     }
 
     const recs = await crearRecordatorios(env, r.recordatorios, hoy, ahoraMs);
+    let gas = []; try { gas = await registrarGastos(env, r.gastos, hoy); } catch (e) { gas = ["⚠️ No pude anotar el gasto en Movimientos: " + e.message]; }
+    if (gas.length) recs.push(...gas);
     const soloAgenda = !((r.hecho || []).length || r.ahora || (r.despues || []).length || (r.no_hace || []).length || (r.corregir || []).length || (r.borrar || []).length || (r.estado || []).length || r.planificar || r.fin_del_dia) && (r.fijos || []).every((x) => x && x.fecha && x.fecha !== hoy) && ((r.fijos || []).length || recs.length);
+    const soloGasto = gas.length && !((r.hecho || []).length || r.ahora || (r.despues || []).length || r.planificar || (r.fijos || []).length);
     if (cxFinal.log.length) out += "\n" + cxFinal.log.join("\n") + "\n";
     if (recs.length) out += "\n" + recs.join("\n") + "\n";
     /* preguntas de horas de estudio/trabajo en un período: responde el código con números exactos */
@@ -1206,7 +1231,7 @@ async function procesar(env, msg) {
     if (cxFinal.sinTiempo) out += "\n⏳ No entra hoy (queda para mañana): " + Object.keys(cxFinal.sinTiempo).map((k) => k + " " + cxFinal.sinTiempo[k] + " min").join(", ") + "\n";
     if (cxFinal.quitados.length) out += "\n⚠️ No entra hoy: " + cxFinal.quitados.join(", ") + "\n";
     const ag = agendaTexto(cxFinal, ahoraMs, cxFinal.planificando ? 30 : 8);
-    if (ag && !soloAgenda) out += "\n📋 Lo que sigue:\n" + ag + "\n";
+    if (ag && !soloAgenda && !soloGasto) out += "\n📋 Lo que sigue:\n" + ag + "\n";
     if (cxFinal.planificando || r.capacidad) {
       const suma = (h, hecho) => vivas(cxFinal).filter((t) => t.habilidad === h && conHora(t) && !!t.hecho === hecho && !/sue[ñn]o/i.test(t.nombre)).reduce((a, t) => a + (hecho ? duracion(t) : Math.max(0, Math.round((ms(t.fin) - Math.max(ms(t.inicio), ahoraMs)) / M))), 0);
       const hh2 = (m) => (m < 60 ? m + " min" : Math.floor(m / 60) + " h" + (m % 60 ? " " + (m % 60) + " min" : ""));
