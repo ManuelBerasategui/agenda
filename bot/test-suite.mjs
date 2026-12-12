@@ -390,5 +390,18 @@ check("dos movimientos en la base Movimientos", movs.length === 2 && movs[0].pro
 check("no crea ninguna tarea", rows().length === 0, rows().map((r) => r.n).join(","));
 check("confirma sin lista de agenda", /Gimnasio: \$39\.000/.test(o30) && !/Lo que sigue/.test(o30), o30);
 
+console.log("\n31) 'Recién termino 1h50 de física' + almuerzo con hora anterior: la física termina AHORA; '¿cuánto estudié hoy?' exacto");
+reset();
+const T12 = "2026-12-12";
+await msg(T12, "10:44", { hecho: [{ nombre: "Estudio Física", habilidad: "Estudios", desde: "09:39", hasta: "10:44" }] });
+await msg(T12, "16:30", { hecho: [{ nombre: "Almuerzo", desde: "13:30", hasta: "14:05" }, { nombre: "Estudio Física", habilidad: "Estudios", min: 110, recien: true }], ahora: { nombre: "Trabajo Diario", habilidad: "Trabajo", en: 10 } });
+const D12 = () => rows().filter((r) => r.i.length > 10 && r.i.slice(0, 10) === T12).sort((a, b) => RealDate.parse(a.i) - RealDate.parse(b.i));
+const f2 = D12().filter((r) => r.n === "Estudio Física" && r.e === "Hecho");
+check("física 14:40–16:30 (termina ahora)", f2.some((r) => hrs(r) === "14:40–16:30"), f2.map(hrs).join(","));
+await msg(T12, "19:50", { hecho: [{ nombre: "Ejercicio", habilidad: "Ejercicio", desde: "11:40", hasta: "13:30" }] });
+check("el gimnasio no borra la física de la tarde", D12().filter((r) => r.n === "Estudio Física" && r.e === "Hecho").reduce((a, r) => a + r.m, 0) === 175);
+const o31 = await msg(T12, "19:51", { horas_hoy: true, respuesta: "Hoy estudiaste 2 horas y 15 minutos." }, "entonces cuantas horas estudie fisica hoy?");
+check("responde 2 h 55 min de estudio con los bloques", /📊 Hoy: 2 h 55 min de estudio \(Física 2 h 55 min; 09:39–10:44, 14:40–16:30\)/.test(o31) && !/2 horas y 15/.test(o31), o31);
+
 console.log("\n" + (fallas ? "❌ " + fallas + " fallas" : "✅ TODO OK"));
 if (fallas) console.log(tabla());

@@ -253,6 +253,9 @@ async function registrarSinHora(cx, it) {
 const notaLibro = (it) => it && it.libro && (it.libro.titulo || it.libro.pagina) ? "📖 " + (it.libro.titulo || "libro") + (it.libro.pagina ? " — pág. " + it.libro.pagina : "") : null;
 async function procesarHecho(cx, items, ahora) {
   let L = (items || []).filter((x) => x && x.nombre);
+  if (!cx.otroDia) L.forEach((it) => { if (it.recien && !it.hasta) { it.hasta = hm(ahora); if (it.desde && !(it.min > 0)) {} } });
+  /* lo que terminó recién va al final de la cadena (lo anterior con hora ya está ubicado) */
+  if (L.some((it) => it.recien)) L = L.filter((it) => !it.recien).concat(L.filter((it) => it.recien));
   L.forEach((it) => { const n = notaLibro(it); if (n) it.detalle = n + (it.detalle && !/📖/.test(it.detalle) ? " · " + it.detalle : ""); });
   if (!L.length) return;
   /* "desayuné hasta 6:30, después informática 20 min": lo que tiene minutos y viene justo después de algo con hora de fin, arranca ahí */
@@ -916,6 +919,8 @@ function prompt(hoy, ahora, tareasHoy, totales, texto, hayAudio, fechaReal, prox
     "- 'hasta las 12 de la noche' / 'hasta que me acueste a las X' -> planificar.dormir con esa hora.",
     "- LIBRO: si dice qué libro lee o en qué página quedó, poné en ese item de hecho (o ahora) libro:{titulo, pagina}. Ej. 'me quedé en la página 43 de Zero to One' -> libro:{titulo:'Zero to One', pagina:43}. Si pregunta en qué página quedó, respondé con stats.ultima_lectura.",
     "- gastos: plata que gastó, cobró o invirtió: [{concepto, monto (número, sin puntos: 39000), fecha AAAA-MM-DD (por defecto hoy; '9/12' -> esa fecha), tipo: Gasto|Ingreso|Inversión|Reembolso|Transferencia propia, categoria: Comida|Transporte|Servicios|Suscripciones|Salud|Facultad|Negocio|Inversiones|Ocio|Compras|Ingreso negocio|Otros|Deudas|Asados (gimnasio -> Salud, pádel/salidas -> Ocio, SUBE/colectivo -> Transporte), cuenta: Mercado Pago|Banco|Efectivo si lo dice}]. Un gasto NO es una actividad: no lo pongas en hecho ni crees bloques de 'Compras'.",
+    "- 'recién termino X', 'acabo de terminar X', 'recién terminé' -> en ese item de hecho poné recien:true (terminó AHORA). Aunque en el mismo mensaje cuente otra cosa anterior con hora ('de 13:30 a 14:05 almorcé'), lo que recién terminó va después y termina ahora.",
+    "- horas_hoy: true si pregunta cuánto estudió o trabajó HOY (el sistema responde con los números exactos; vos no pongas números).",
     "- capacidad: true si pregunta cuántas horas puede meter de trabajo/estudio (el sistema calcula y responde con números exactos; vos no inventes horas en respuesta).",
     "- RENDIR un examen/parcial/recuperatorio: va en hecho con el nombre del examen ('Recuperatorio Informática'), no como 'Estudio'. Si cuenta la mañana entera, registrá TODO lo que dice con horas: levantarse/ducha, traslado, el examen, el viaje de vuelta y la comida, cada uno por separado.",
     "- Si nombra algo que ya está agendado sin decir la hora ('acordate que hoy tenemos la consulta de organizaciones') -> fijos:[{nombre}] SIN desde: el sistema busca cuándo es. NUNCA inventes horas para fijos.",
@@ -944,6 +949,7 @@ function prompt(hoy, ahora, tareasHoy, totales, texto, hayAudio, fechaReal, prox
     "'ahora me pongo a leer un rato y después estudio. Hasta las 12 de la noche, solo tengo que cenar, ¿cuántas horas realistas de estudio y trabajo? Tengo que contactar clientes y grabar videos, y estudiar física' -> {\"ahora\":{\"nombre\":\"Lectura\",\"habilidad\":\"Lectura\",\"en\":0},\"planificar\":{\"dormir\":\"00:00\",\"bloques\":[{\"nombre\":\"Estudio Física\",\"habilidad\":\"Estudios\"},{\"nombre\":\"Contactar clientes\",\"habilidad\":\"Trabajo\"},{\"nombre\":\"Grabar videos\",\"habilidad\":\"Trabajo\"}]},\"capacidad\":true}",
     "'nivelalo un poco más con trabajo, que queden más parejos' -> {\"planificar\":{\"reparto\":{\"estudio\":1,\"trabajo\":1}},\"capacidad\":true,\"respuesta\":\"Listo, lo emparejé.\"}",
     "'anotame que el 9/12 gasté 39.000 pesos en el gimnasio y 15.000 en el pádel' -> {\"gastos\":[{\"concepto\":\"Gimnasio\",\"monto\":39000,\"fecha\":\"2026-12-09\",\"tipo\":\"Gasto\",\"categoria\":\"Salud\"},{\"concepto\":\"Pádel\",\"monto\":15000,\"fecha\":\"2026-12-09\",\"tipo\":\"Gasto\",\"categoria\":\"Ocio\"}],\"respuesta\":\"Anotado.\"}",
+    "(son las 16:30) 'recién termino, metí una hora y 50 de física. De 13:30 a 14:05 estuve almorzando. Ahora me pongo con el negocio en un ratito' -> {\"hecho\":[{\"nombre\":\"Almuerzo\",\"desde\":\"13:30\",\"hasta\":\"14:05\"},{\"nombre\":\"Estudio Física\",\"habilidad\":\"Estudios\",\"min\":110,\"recien\":true}],\"ahora\":{\"nombre\":\"Trabajo Diario\",\"habilidad\":\"Trabajo\",\"en\":10}}",
     "'ayer anduve 3 horas en bici, me lo anotás' -> {\"hecho\":[{\"nombre\":\"Ejercicio\",\"habilidad\":\"Ejercicio\",\"min\":180,\"detalle\":\"bicicleta\",\"fecha\":\"<fecha de ayer>\"}]}",
     "'dormí la siesta, media hora' -> {\"hecho\":[{\"nombre\":\"Siesta\",\"habilidad\":\"Sueño\",\"min\":30}]}",
     "FORMATO: {\"transcripcion\":\"\",\"hecho\":[],\"ahora\":null,\"despues\":[],\"fijos\":[],\"no_hace\":[],\"planificar\":null,\"corregir\":[],\"borrar\":[],\"fin_del_dia\":false,\"dormir\":null,\"estado\":[],\"recordatorios\":[],\"respuesta\":\"\"}"
@@ -1225,6 +1231,14 @@ async function procesar(env, msg) {
     if (cxFinal.log.length) out += "\n" + cxFinal.log.join("\n") + "\n";
     if (recs.length) out += "\n" + recs.join("\n") + "\n";
     /* preguntas de horas de estudio/trabajo en un período: responde el código con números exactos */
+    if ((r.horas_hoy || (/cu[aá]nt/i.test(texto) && /(estudi|trabaj|f[ií]sica|inform|c[aá]lculo)/i.test(texto) && /hoy/i.test(texto) && !/queda|meter|proyect/i.test(texto)))) {
+      const hh3 = (m) => (m < 60 ? m + " min" : Math.floor(m / 60) + " h" + (m % 60 ? " " + (m % 60) + " min" : ""));
+      const hechos = vivas(cxFinal).filter((t) => t.hecho && !t.archivado);
+      const est = hechos.filter((t) => t.habilidad === "Estudios"), tra = hechos.filter((t) => t.habilidad === "Trabajo");
+      const porNom = (L) => { const o = {}; L.forEach((t) => { const k = t.nombre.replace(/^Estudio\s+/i, ""); o[k] = (o[k] || 0) + duracion(t); }); return Object.keys(o).map((k) => k + " " + hh3(o[k])).join(", "); };
+      const bloques = (L) => L.filter(conHora).map((t) => hm(ms(t.inicio)) + "–" + hm(ms(t.fin))).join(", ");
+      out = "📊 Hoy: " + hh3(est.reduce((a, t) => a + duracion(t), 0)) + " de estudio" + (est.length ? " (" + porNom(est) + "; " + bloques(est) + ")" : "") + " y " + hh3(tra.reduce((a, t) => a + duracion(t), 0)) + " de trabajo" + (tra.length ? " (" + bloques(tra) + ")" : "") + ".\n" + out.split("\n").slice(1).join("\n");
+    }
     let dPreg = r.horas_periodo && +r.horas_periodo.dias;
     if (!dPreg && /(cu[aá]nt|horas|promedio|m[aá]ximo|m[ií]nimo)/i.test(texto) && /(estudi|trabaj)/i.test(texto) && /(d[ií]as|semana|mes|a[ñn]o)/i.test(texto) && !/hoy|queda/i.test(texto)) {
       const m = texto.match(/(\d+)\s*d[ií]as/i); dPreg = m ? +m[1] : /mes/i.test(texto) ? 30 : /a[ñn]o/i.test(texto) ? 365 : 7;
