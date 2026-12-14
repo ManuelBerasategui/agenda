@@ -403,5 +403,23 @@ check("el gimnasio no borra la física de la tarde", D12().filter((r) => r.n ===
 const o31 = await msg(T12, "19:51", { horas_hoy: true, respuesta: "Hoy estudiaste 2 horas y 15 minutos." }, "entonces cuantas horas estudie fisica hoy?");
 check("responde 2 h 55 min de estudio con los bloques", /📊 Hoy: 2 h 55 min de estudio \(Física 2 h 55 min; 09:39–10:44, 14:40–16:30\)/.test(o31) && !/2 horas y 15/.test(o31), o31);
 
+console.log("\n32) Domingo 22:55: plan del lunes (6 a 22:30), tareas de trabajo, física hasta el almuerzo, gym 14, 4 h trabajo / 5,5 estudio");
+reset();
+const T13 = "2026-12-13", T14 = "2026-12-14";
+await cron(T14, "06:00", "0 9 * * *");
+const o32 = await msg(T13, "22:55", { planificar: { despertar: "06:00", dormir: "22:30", bloques: [{ nombre: "Trackear envío Andreani", habilidad: "Trabajo", min: 5 }, { nombre: "Escribirle a Pedro (agendar llamada)", habilidad: "Trabajo", min: 5 }, { nombre: "Ver videos para subir", habilidad: "Trabajo", min: 10 }, { nombre: "Hablar con Buco (cupos y estrategia)", habilidad: "Trabajo", min: 10 }, { nombre: "Ideas e investigar anuncios", habilidad: "Trabajo", min: 15 }, { nombre: "Estudio Física", habilidad: "Estudios", min: 210 }, { nombre: "Ejercicio", habilidad: "Ejercicio", min: 90, despues_de: "14:00" }, { nombre: "Hábitos" }], reparto: { estudio: 5.5, trabajo: 4 } }, capacidad: true });
+console.log(o32);
+const D14 = () => rows().filter((r) => r.i.length > 10 && r.i.slice(0, 10) === T14).sort((a, b) => RealDate.parse(a.i) - RealDate.parse(b.i));
+console.log(D14().map((r) => "    " + hora(r.i) + "-" + hora(r.f) + " " + r.n).join("\n"));
+check("se armó el LUNES, no esta noche", D14().length > 10 && !rows().some((r) => r.i.slice(0, 10) === T13 && r.i.length > 10 && hora(r.i) >= "22:00"));
+check("arranca con las tareas de trabajo a la mañana", D14().filter((r) => r.h === "Trabajo")[0] && hora(D14().filter((r) => r.h === "Trabajo")[0].i) < "08:00");
+const gy14 = D14().find((r) => r.n === "Ejercicio");
+check("gimnasio desde las 14", gy14 && hora(gy14.i) >= "14:00" && hora(gy14.i) <= "15:00", hrs(gy14));
+const st = D14().filter((r) => r.h === "Estudios").reduce((a, r) => a + r.m, 0), wk = D14().filter((r) => r.h === "Trabajo").reduce((a, r) => a + r.m, 0);
+check("~4 h de trabajo y ~5-6 de estudio", wk >= 200 && wk <= 290 && st >= 300 && st <= 400, "trabajo " + wk + " / estudio " + st);
+check("nada después de las 22:30", D14().every((r) => hora(r.f) <= "22:30"));
+check("no manda estadísticas de 365 días", !/365 días/.test(o32));
+check("resume el plan del lunes, no el de hoy", /📊 Plan del lunes 14\/12: \d+ h.* de estudio y \d+ h.* de trabajo/.test(o32) && !/Hoy ya hiciste/.test(o32), o32);
+
 console.log("\n" + (fallas ? "❌ " + fallas + " fallas" : "✅ TODO OK"));
 if (fallas) console.log(tabla());
