@@ -421,5 +421,14 @@ check("nada después de las 22:30", D14().every((r) => hora(r.f) <= "22:30"));
 check("no manda estadísticas de 365 días", !/365 días/.test(o32));
 check("resume el plan del lunes, no el de hoy", /📊 Plan del lunes 14\/12: \d+ h.* de estudio y \d+ h.* de trabajo/.test(o32) && !/Hoy ya hiciste/.test(o32), o32);
 
+console.log("\n33) 23:00 'meteme más estudio a la mañana, dejame los hábitos para más tarde' (sobre el plan de mañana)");
+const o33 = await msg(T13, "23:00", { planificar: { bloques: [{ nombre: "Estudio Física", habilidad: "Estudios", min: 240 }, { nombre: "Hábitos", despues_de: "15:45" }] }, respuesta: "Listo." }, "meteme mas estudio a la mañana, dejame los habitos para mas tarde");
+console.log(o33);
+console.log(D14().map((r) => "    " + hora(r.i) + "-" + hora(r.f) + " " + r.n).join("\n"));
+check("responde y modifica el LUNES", /lunes 14\/12/.test(o33) && D14().length > 10);
+check("sigue teniendo las 5 tareas del negocio", ["Trackear envío Andreani", "Escribirle a Pedro (agendar llamada)", "Ver videos para subir", "Hablar con Buco (cupos y estrategia)", "Ideas e investigar anuncios"].every((n) => D14().some((r) => r.n === n)));
+check("hábitos después del gimnasio", ["Meditar", "Lectura", "Estudiar Inversiones", "Marca Personal"].every((n) => D14().some((r) => r.n === n && hora(r.i) >= "15:45")), D14().filter((r) => /Medit|Lect|Invers|Marca/.test(r.n)).map((r) => r.n + " " + hora(r.i)).join(", "));
+check("la mañana es física (07:45 a 12)", D14().filter((r) => hora(r.i) >= "07:45" && hora(r.i) < "12:00" && !/Almuerzo|Andreani|Pedro|videos|Buco|anuncios/.test(r.n)).every((r) => r.h === "Estudios"));
+
 console.log("\n" + (fallas ? "❌ " + fallas + " fallas" : "✅ TODO OK"));
 if (fallas) console.log(tabla());

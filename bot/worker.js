@@ -186,9 +186,25 @@ async function crear(cx, a) {
 async function guardar(cx) {
   for (const p of cx.porCrear || []) await crear(cx, p);
   cx.porCrear = [];
-  for (const [id, a] of cx.cambios) {
+  /* reciclar: en vez de archivar una página y crear otra, se reescribe la que se iba a archivar (la mitad de pedidos a Notion: Cloudflare corta a los 50) */
+  const reciclables = [];
+  for (const [id, a] of cx.cambios) { const t = cx.ts.find((x) => x.id === id); if (t && !t.nuevo && a.archivar && !t.hecho && !t.pen && !t.evento && !/^\[recordatorio\]/.test(t.desc || "")) reciclables.push(id); }
+  const reciclados = new Set();
+  for (const [id, a] of [...cx.cambios]) {
     const t = cx.ts.find((x) => x.id === id);
-    if (t && t.nuevo) { if (t.archivado) continue; const pg = await notion(cx.env, "pages", "POST", { parent: { database_id: DB }, properties: propsDe(Object.assign({}, a, { inicio: t.inicio, fin: t.fin, min: t.min, estado: t.estado, nombre: t.nombre, habilidad: t.habilidad })) }); t.id = pg.id; t.nuevo = false; continue; }
+    if (!t || !t.nuevo || t.archivado) continue;
+    if (reciclables.length) {
+      const viejo = reciclables.shift(); reciclados.add(viejo);
+      await notion(cx.env, "pages/" + viejo, "PATCH", { properties: propsDe(Object.assign({ nota: "", evento: false, penalizado: false }, a, { inicio: t.inicio, fin: t.fin, min: t.min, estado: t.estado, nombre: t.nombre, habilidad: t.habilidad })) });
+      const tv = cx.ts.find((x) => x.id === viejo); if (tv) tv.id = viejo + "-reciclado";
+      t.id = viejo; t.nuevo = false; continue;
+    }
+    const pg = await notion(cx.env, "pages", "POST", { parent: { database_id: DB }, properties: propsDe(Object.assign({}, a, { inicio: t.inicio, fin: t.fin, min: t.min, estado: t.estado, nombre: t.nombre, habilidad: t.habilidad })) }); t.id = pg.id; t.nuevo = false;
+  }
+  for (const [id, a] of cx.cambios) {
+    if (reciclados.has(id)) continue;
+    const t = cx.ts.find((x) => x.id === id);
+    if (!t || t.nuevo || String(id).startsWith("nuevo-")) continue;
     if (a.archivar) { await notion(cx.env, "pages/" + id, "PATCH", { archived: true }); continue; }
     const b = Object.assign({}, a); delete b.archivar;
     if (Object.keys(b).length) await notion(cx.env, "pages/" + id, "PATCH", { properties: propsDe(b) });
@@ -756,16 +772,22 @@ async function planificarDia(env, p, hoy, ahora, primero) {
   const dia = p.fecha && /^\d{4}-\d{2}-\d{2}$/.test(p.fecha) ? p.fecha : hoy;
   const cx = await cargarDia(env, dia);
   cx.planificando = true;
+  /* si ese día ya estaba armado, se mantienen la hora de levantarse y de cortar que había dicho */
+  const prev = vivas(cx).filter((t) => conHora(t) && !t.hecho && !/sue[ñn]o/i.test(t.nombre)).map((t) => [ms(t.inicio), ms(t.fin)]);
+  if (!p.despertar && dia !== hoy && prev.length) p.despertar = hm(Math.min(...prev.map((x) => x[0])));
+  if (!p.dormir && prev.length) { const f = Math.max(...prev.map((x) => x[1])); if (f > enHora(dia, "18:00")) p.dormir = hm(f); }
   const desp = enHora(dia, p.despertar || "08:00"), dormir = enHora(dia, p.dormir || "00:00");
   /* hoy: si ya me está escribiendo, está despierto: el día arranca ahora */
   const inicio = dia === hoy ? (primero || !p.despertar ? ahora : Math.max(ahora, desp)) : desp;
   if (p.fijos) await procesarFijos(cx, p.fijos.map((f) => Object.assign({ fecha: dia }, f)));
-  /* re-armar sin nombrar bloques ("nivelalo con trabajo"): se conservan las tareas que ya había pedido, una de cada una */
-  if (!(p.bloques || []).length) {
-    const vistos = new Set();
-    p.bloques = vivas(cx).filter((t) => !t.hecho && t.estado !== "En progreso" && !t.evento && !cx.anclados.has(t.id) && !FIJO_NOMBRE.test(t.nombre) && !esHabito(t) && !comidaDe(t.nombre) && conHora(t) && ms(t.inicio) >= inicio - 5 * M && !/^trabajo diario$/i.test(norm(t.nombre)))
+  /* re-armar un día ya armado ("nivelalo", "más estudio a la mañana"): se conservan las tareas que ya había pedido y que no nombra ahora */
+  {
+    const vistos = new Set((p.bloques || []).map((b) => norm(b.nombre)));
+    const yaHabia = vivas(cx).filter((t) => !t.hecho && t.estado !== "En progreso" && !t.evento && !cx.anclados.has(t.id) && !FIJO_NOMBRE.test(t.nombre) && !esHabito(t) && !comidaDe(t.nombre) && conHora(t) && ms(t.inicio) >= inicio - 5 * M && !/^trabajo diario$/i.test(norm(t.nombre)))
       .sort((a, b) => ms(a.inicio) - ms(b.inicio)).filter((t) => { const k = norm(t.nombre); if (vistos.has(k)) return false; vistos.add(k); return true; })
       .map((t) => ({ nombre: t.nombre, habilidad: t.habilidad, min: t.habilidad === "Estudios" ? null : duracion(t), detalle: t.desc || "" }));
+    /* las tareas puntuales que ya estaban van primero (como las había pedido); las materias genéricas no se duplican */
+    p.bloques = yaHabia.filter((b) => b.habilidad !== "Estudios" || !(p.bloques || []).some((x) => habDe(x.nombre, x.habilidad) === "Estudios")).concat(p.bloques || []);
   }
   /* lo flexible pendiente viejo se reemplaza por el plan nuevo (los hábitos y lo fijo se conservan) */
   vivas(cx).forEach((t) => { if (!t.hecho && t.estado !== "En progreso" && !t.evento && !cx.anclados.has(t.id) && !FIJO_NOMBRE.test(t.nombre) && !esHabito(t) && conHora(t) && ms(t.inicio) >= inicio - 5 * M) cambiar(cx, t, { archivar: true }); });
@@ -1170,6 +1192,7 @@ async function procesar(env, msg) {
     }
     /* si cuenta varias cosas para el resto del día (o pregunta cuánto puede meter), es armar el día */
     if (!r.planificar && (((r.despues || []).length >= 2) || r.capacidad)) r.planificar = { bloques: [] };
+    if (r.planificar && !r.planificar.fecha && ahoraMs > enHora(hoy, "19:00") && ahoraMs < enHora(hoy, "04:00") && (await tareasDesde(env, sumarDias(hoy, 1), sumarDias(hoy, 1))).some((t) => conHora(t) && !t.hecho && !esHabito(t))) r.planificar.fecha = sumarDias(hoy, 1);
     if (r.planificar && !r.planificar.fecha && (r.planificar.despertar && enHora(hoy, normRef(r.planificar.despertar)) < ahoraMs - 2 * 3600e3 || /ma[ñn]ana/i.test(texto))) r.planificar.fecha = sumarDias(hoy, 1);
     if (r.planificar && (!r.planificar.fecha || r.planificar.fecha === hoy)) {
       /* primero registra lo hecho, después arma el resto de hoy con todo lo que dijo */
