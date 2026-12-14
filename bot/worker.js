@@ -603,7 +603,10 @@ function colocar(items, ocupado, cursor, limite) {
     const urg = plazos.find((p) => temprano(p.it) <= x);
     /* si algo con plazo está por quedar afuera, va primero */
     const prim = elig.filter((it) => it.primero && !it.yaArranco);
-    const orden = prim.concat(urg && urg.ls - x < 10 * M ? [urg.it] : [], comidas, siestas, resto.filter((it) => prim.indexOf(it) < 0), comidasTemprano);
+    /* "X después de Y": X va pegado a Y apenas termina Y */
+    const ult = puestos[puestos.length - 1];
+    const pegados = ult && ult[0].t ? elig.filter((it) => it.tras && !it.siesta && parecido(ult[0].t, it.tras, "")) : [];
+    const orden = prim.concat(siestas, pegados, urg && urg.ls - x < 10 * M ? [urg.it] : [], comidas, siestas, resto.filter((it) => prim.indexOf(it) < 0), comidasTemprano);
     let elegido = null, dur = 0;
     for (const c of orden) {
       let lim = c.dur;
@@ -827,7 +830,16 @@ async function planificarDia(env, p, hoy, ahora, primero) {
   if (quiere("almuerzo") && dormir > enHora(dia, "13:00") && inicio < enHora(dia, "15:00")) await nuevo({ nombre: "Almuerzo" }, 40);
   if (quiere("cena") && dormir > enHora(dia, "21:00")) await nuevo({ nombre: "Cena" }, 40);
   /* hábitos que no nombró: van después de lo que pidió */
-  for (const h of ["Espiritual", "Ejercicio", "Lectura", "Finanzas", "Marca Personal"]) if (!habCubierto(h) && !(p.sin || []).some((n) => norm(n) === norm(NOMBRE_HABITO[h]))) await ponerHabito(h, null);
+  /* por defecto la mañana es para estudiar y trabajar: meditar va después del desayuno y el resto de los hábitos después del almuerzo (salvo que diga otra cosa) */
+  for (const h of ["Espiritual", "Ejercicio", "Lectura", "Finanzas", "Marca Personal"]) {
+    if (habCubierto(h) || (p.sin || []).some((n) => norm(n) === norm(NOMBRE_HABITO[h]))) continue;
+    const t = await ponerHabito(h, null);
+    if (!t || h === "Ejercicio") continue;
+    const tg = tags(t);
+    if (tg.antes || tg.despues) continue;
+    const ref = h === "Espiritual" ? (vivas(cx).some((x) => comidaDe(x.nombre) === "desayuno" && !x.hecho) ? "Desayuno" : null) : (vivas(cx).some((x) => comidaDe(x.nombre) === "almuerzo" && !x.hecho) ? "Almuerzo" : null);
+    if (ref) cambiar(cx, t, { nota: conTags(t.desc || "", null, ref) });
+  }
   /* relleno: estudio y trabajo intercalados hasta la hora de dormir, con las mismas restricciones que pidió para cada uno ("informática después del pádel") */
   if (p.rellenar !== false) {
     const plantilla = (h) => (p.bloques || []).find((b) => habDe(b.nombre, b.habilidad) === h && !/^(estudio|trabajo|trabajo diario)$/i.test(norm(b.nombre))) || (p.bloques || []).find((b) => habDe(b.nombre, b.habilidad) === h) || (primero && habDe(primero.nombre, primero.habilidad) === h ? primero : null);
@@ -944,6 +956,8 @@ function prompt(hoy, ahora, tareasHoy, totales, texto, hayAudio, fechaReal, prox
     "- 'recién termino X', 'acabo de terminar X', 'recién terminé' -> en ese item de hecho poné recien:true (terminó AHORA). Aunque en el mismo mensaje cuente otra cosa anterior con hora ('de 13:30 a 14:05 almorcé'), lo que recién terminó va después y termina ahora.",
     "- horas_hoy: true si pregunta cuánto estudió o trabajó HOY (el sistema responde con los números exactos; vos no pongas números).",
     "- PLAN DE MAÑANA: si de noche dice 'me voy a levantar a las 6', 'mañana', 'el día de mañana' -> planificar.fecha = mañana. Toda tarea que nombra para ese día va en planificar.bloques (una por tarea, con min si lo dice; si dice 'todo eso X minutos', repartí X entre ellas), NO en recordatorios. 'cortamos a las 22:30' -> dormir:'22:30'. Gimnasio 'ida, estar, vuelta y ducha 1 h 30' -> Ejercicio min 90. 'a las 2 o 2:30 de la tarde' -> despues_de:'14:00'. Metas ('4 h de trabajo, 5-6 de estudio') -> reparto:{estudio:5.5, trabajo:4}.",
+    "- Orden de hábitos: si dice dónde van ('meditar después del desayuno', 'lectura y marca personal más tarde', 'hábitos a la tarde'), poné cada hábito como bloque con despues_de ('Desayuno', 'Almuerzo', '17:00'...). Si no dice nada, el sistema pone meditar después del desayuno y el resto después del almuerzo.",
+    "- 'enfoquemonos en estudiar y trabajar a la mañana', 'más estudio a la mañana' -> bloques de estudio con antes:'Almuerzo' (y trabajo si lo nombra).",
     "- capacidad: true si pregunta cuántas horas puede meter de trabajo/estudio (el sistema calcula y responde con números exactos; vos no inventes horas en respuesta).",
     "- RENDIR un examen/parcial/recuperatorio: va en hecho con el nombre del examen ('Recuperatorio Informática'), no como 'Estudio'. Si cuenta la mañana entera, registrá TODO lo que dice con horas: levantarse/ducha, traslado, el examen, el viaje de vuelta y la comida, cada uno por separado.",
     "- Si nombra algo que ya está agendado sin decir la hora ('acordate que hoy tenemos la consulta de organizaciones') -> fijos:[{nombre}] SIN desde: el sistema busca cuándo es. NUNCA inventes horas para fijos.",

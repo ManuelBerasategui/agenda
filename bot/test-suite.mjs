@@ -431,5 +431,14 @@ check("sigue teniendo las 5 tareas del negocio", ["Trackear envío Andreani", "E
 check("hábitos después del gimnasio", ["Meditar", "Lectura", "Estudiar Inversiones", "Marca Personal"].every((n) => D14().some((r) => r.n === n && hora(r.i) >= "15:45")), D14().filter((r) => /Medit|Lect|Invers|Marca/.test(r.n)).map((r) => r.n + " " + hora(r.i)).join(", "));
 check("la mañana es física (07:45 a 12)", D14().filter((r) => hora(r.i) >= "07:45" && hora(r.i) < "12:00" && !/Almuerzo|Andreani|Pedro|videos|Buco|anuncios/.test(r.n)).every((r) => r.h === "Estudios"));
 
+console.log("\n34) 'Meditar después del desayuno, lectura y marca personal más tarde, estudio y trabajo a la mañana'");
+const o34 = await msg(T13, "23:03", { planificar: { despertar: "06:00", bloques: [{ nombre: "Meditar", despues_de: "Desayuno" }, { nombre: "Estudio Física", habilidad: "Estudios", min: 240, antes: "Almuerzo" }, { nombre: "Lectura", despues_de: "Almuerzo" }, { nombre: "Marca Personal", despues_de: "Almuerzo" }] } }, "me levanto a las 6. Apuntemos a meter mas horas de estudio a la mañana. Meditar despues del desayuno, lectura y marca personal mas tarde");
+console.log(D14().map((r) => "    " + hora(r.i) + "-" + hora(r.f) + " " + r.n).join("\n"));
+const des = D14().find((r) => r.n === "Desayuno"), med = D14().find((r) => r.n === "Meditar"), alm14 = D14().find((r) => r.n === "Almuerzo");
+check("meditar justo después del desayuno", des && med && RealDate.parse(med.i) - RealDate.parse(des.f) <= 10 * 60e3, hrs(des) + " / " + hrs(med));
+check("lectura, marca e inversiones después del almuerzo", ["Lectura", "Marca Personal", "Estudiar Inversiones"].every((n) => D14().some((r) => r.n === n && RealDate.parse(r.i) >= RealDate.parse(alm14.f))));
+check("conserva las 5 tareas del negocio y corta a las 22:30", D14().filter((r) => /Andreani|Pedro|videos para|Buco|anuncios/.test(r.n)).length === 5 && D14().every((r) => hora(r.f) <= "22:30"));
+check("la mañana (hasta el almuerzo) es solo estudio, trabajo, desayuno y meditar", D14().filter((r) => RealDate.parse(r.i) < RealDate.parse(alm14.i)).every((r) => r.h === "Estudios" || r.h === "Trabajo" || /Desayuno|Meditar/.test(r.n)));
+
 console.log("\n" + (fallas ? "❌ " + fallas + " fallas" : "✅ TODO OK"));
 if (fallas) console.log(tabla());
