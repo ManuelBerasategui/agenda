@@ -440,5 +440,19 @@ check("lectura, marca e inversiones después del almuerzo", ["Lectura", "Marca P
 check("conserva las 5 tareas del negocio y corta a las 22:30", D14().filter((r) => /Andreani|Pedro|videos para|Buco|anuncios/.test(r.n)).length === 5 && D14().every((r) => hora(r.f) <= "22:30"));
 check("la mañana (hasta el almuerzo) es solo estudio, trabajo, desayuno y meditar", D14().filter((r) => RealDate.parse(r.i) < RealDate.parse(alm14.i)).every((r) => r.h === "Estudios" || r.h === "Trabajo" || /Desayuno|Meditar/.test(r.n)));
 
+console.log("\n35) Lunes: 'leí 25 min, me quedé en la página 53' (sin título) y después '¿por qué página voy?'");
+reset();
+const T15 = "2026-12-14";
+await msg("2026-12-11", "17:03", { hecho: [{ nombre: "Lectura", habilidad: "Lectura", min: 20, libro: { titulo: "Zero to One", pagina: 43 } }] });
+await cron(T15, "06:00", "0 9 * * *");
+await msg(T15, "11:53", { planificar: { bloques: [{ nombre: "Estudio Física", habilidad: "Estudios", min: 120 }] } });
+const o35a = await msg(T15, "12:20", { hecho: [{ nombre: "Lectura", habilidad: "Lectura", min: 25, libro: { pagina: 53 } }] }, "anotame que lei 25 minutos. Me quede en la pagina 53");
+check("al anotar la página NO responde 'te quedaste en' viejo", !/Te quedaste en/.test(o35a), o35a);
+check("guarda Zero to One pág. 53 (hereda el título)", DB.some((p) => /📖 Zero to One — pág\. 53/.test((p.props["Descripción"] || { rich_text: [] }).rich_text.map((x) => x.text.content).join(""))));
+await msg(T15, "17:21", { hecho: [{ nombre: "Trabajo Diario", habilidad: "Trabajo", min: 35 }], ahora: { nombre: "Estudio Física", habilidad: "Estudios", en: 0 } });
+const o35b = await msg(T15, "17:43", { ahora: { nombre: "Lectura", habilidad: "Lectura", en: 0 }, respuesta: "Te quedaste en la 43." }, "por que pagina voy en el libro?");
+check("responde página 53 de hoy", /Te quedaste en: 📖 Zero to One — pág\. 53 \(lunes 14\/12\)/.test(o35b) && !/43/.test(o35b), o35b);
+check("la lectura de 25 min de hoy sigue hecha", rows().some((r) => r.n === "Lectura" && r.e === "Hecho" && r.m === 25));
+
 console.log("\n" + (fallas ? "❌ " + fallas + " fallas" : "✅ TODO OK"));
 if (fallas) console.log(tabla());

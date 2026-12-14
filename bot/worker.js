@@ -242,7 +242,9 @@ async function registrar(cx, it, s, e) {
     if (!o.hecho && o.estado !== "En progreso" && /traslado|colectivo|viaje/i.test(o.nombre) && a0 >= s && b0 - e >= 10 * M) { cambiar(cx, o, { inicio: aISO(e), min: Math.round((b0 - e) / M) }); cx.log.push("🚌 " + o.nombre + " arranca " + hm(e)); return; }
     if (!o.hecho && o.estado !== "En progreso" && (o.evento || cx.anclados.has(o.id)) && !parecido(o, nombre, hab)) { cx.log.push("⚠️ Ojo: se pisa con " + o.nombre + " " + hm(a0) + "–" + hm(b0) + " (¿lo hiciste? contame)"); return; }
     if (!o.hecho && o.estado !== "En progreso") { if (parecido(o, nombre, hab) && solapa(o) >= 0.5) cambiar(cx, o, { archivar: true }); return; }
-    /* algo ya registrado que se pisa con lo que acaba de contar: lo nuevo manda */
+    /* algo REAL ya anotado (no "Sin registrar") y lo nuevo vino sin horas exactas: no se borra nada, se avisa */
+    if (!/sin registrar|tiempo muerto/i.test(o.nombre) && !it.desde && !it.hasta && !it.recien) { cx.log.push("⚠️ Se pisa con " + o.nombre + " " + hm(a0) + "–" + hm(b0) + " que ya tenías anotado. Lo dejé; si las horas no son así, decime a qué hora fue cada uno."); return; }
+    /* algo ya registrado que se pisa con lo que acaba de contar (con horas): lo nuevo manda */
     if (a0 >= s && b0 <= e) { cambiar(cx, o, { archivar: true }); cx.log.push("🧹 Saqué " + o.nombre + " " + hm(a0) + "–" + hm(b0) + " (quedaba tapado)"); }
     else if (a0 < s && b0 > e) { cambiar(cx, o, { fin: aISO(s), min: Math.round((s - a0) / M) }); }
     else if (a0 < s) cambiar(cx, o, { fin: aISO(s), min: Math.round((s - a0) / M) });
@@ -272,6 +274,8 @@ async function procesarHecho(cx, items, ahora) {
   if (!cx.otroDia) L.forEach((it) => { if (it.recien && !it.hasta) { it.hasta = hm(ahora); if (it.desde && !(it.min > 0)) {} } });
   /* lo que terminó recién va al final de la cadena (lo anterior con hora ya está ubicado) */
   if (L.some((it) => it.recien)) L = L.filter((it) => !it.recien).concat(L.filter((it) => it.recien));
+  /* "me quedé en la página 53" sin decir el libro: es el mismo que venía leyendo */
+  for (const it of L) if (it.libro && !it.libro.titulo) { try { const u = await ultimaLectura(cx.env, cx.dia); const m = u && u.match(/📖\s*(.+?)\s+—/); if (m && !/^libro$/i.test(m[1])) it.libro.titulo = m[1]; } catch (e) {} }
   L.forEach((it) => { const n = notaLibro(it); if (n) it.detalle = n + (it.detalle && !/📖/.test(it.detalle) ? " · " + it.detalle : ""); });
   if (!L.length) return;
   /* "desayuné hasta 6:30, después informática 20 min": lo que tiene minutos y viene justo después de algo con hora de fin, arranca ahí */
@@ -1204,6 +1208,7 @@ async function procesar(env, msg) {
       await guardar(c2);
       if (c2.log.length) cx.log.push("📅 " + diaSemana(f) + " " + f.slice(8) + "/" + f.slice(5, 7) + ":\n" + c2.log.join("\n"));
     }
+    if (/(qu[eé]|cu[aá]l) p[aá]gina|por qu[eé] p[aá]gina|en qu[eé] p[aá]gina/i.test(texto) && !/ahora|me pongo|arranco|empiezo/i.test(texto) && r.ahora && habDe(r.ahora.nombre, r.ahora.habilidad) === "Lectura") r.ahora = null;
     /* si cuenta varias cosas para el resto del día (o pregunta cuánto puede meter), es armar el día */
     if (!r.planificar && (((r.despues || []).length >= 2) || r.capacidad)) r.planificar = { bloques: [] };
     if (r.planificar && !r.planificar.fecha && ahoraMs > enHora(hoy, "19:00") && ahoraMs < enHora(hoy, "04:00") && (await tareasDesde(env, sumarDias(hoy, 1), sumarDias(hoy, 1))).some((t) => conHora(t) && !t.hecho && !esHabito(t))) r.planificar.fecha = sumarDias(hoy, 1);
@@ -1284,7 +1289,7 @@ async function procesar(env, msg) {
     if (!dPreg && !r.planificar && /(cu[aá]nt|promedio|m[aá]ximo|m[ií]nimo)/i.test(texto) && /(estudi|trabaj)/i.test(texto) && /([uú]ltim[oa]s?\s+\d+\s*d[ií]as|esta semana|este mes|este a[ñn]o|semana pasada|mes pasado)/i.test(texto)) {
       const m = texto.match(/(\d+)\s*d[ií]as/i); dPreg = m ? +m[1] : /mes/i.test(texto) ? 30 : /a[ñn]o/i.test(texto) ? 365 : 7;
     }
-    if (/p[aá]gina|en qu[eé] parte|d[oó]nde (me )?qued/i.test(texto) && /qued|iba|voy/i.test(texto)) { try { const u = await ultimaLectura(env, hoy); out = (u ? "📖 Te quedaste en: " + u : "📖 Todavía no tengo anotada ninguna página.") + "\n" + out.replace(/^.*(no tengo|no encuentro).*p[aá]gina.*\n?/im, ""); } catch (e) {} }
+    if (/p[aá]gina|en qu[eé] parte|d[oó]nde (me )?qued/i.test(texto) && /qued|iba|voy/i.test(texto) && !/anot|le[ií]\b|p[aá]gina \d/i.test(texto) && !((r.hecho || []).some((x) => x && x.libro))) { try { const u = await ultimaLectura(env, hoy); out = (u ? "📖 Te quedaste en: " + u : "📖 Todavía no tengo anotada ninguna página.") + "\n" + out.replace(/^[^\n]*(p[aá]gina|libro|le[ií]ste|quedaste)[^\n]*\n?/gim, ""); } catch (e) {} }
     if (dPreg) { try { out += "\n" + (await informeHoras(env, hoy, dPreg)) + "\n"; } catch (e) {} }
     if (cxFinal.sinTiempo) out += "\n⏳ No entra hoy (queda para mañana): " + Object.keys(cxFinal.sinTiempo).map((k) => k + " " + cxFinal.sinTiempo[k] + " min").join(", ") + "\n";
     if (cxFinal.quitados.length) out += "\n⚠️ No entra hoy: " + cxFinal.quitados.join(", ") + "\n";
