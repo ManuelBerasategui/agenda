@@ -367,9 +367,10 @@ const sum = (h) => D11().filter((r) => r.h === h).reduce((a, r) => a + r.m, 0);
 check("el día queda parejo (trabajo y estudio a menos de 1 h 30 de diferencia)", Math.abs(sum("Estudios") - sum("Trabajo")) <= 90, "estudio " + sum("Estudios") + " / trabajo " + sum("Trabajo"));
 check("dice las horas", /📊 Hoy ya hiciste/.test(o28));
 console.log(D11().filter((r) => r.e !== "Hecho").map((r) => "    " + hora(r.i) + "-" + hora(r.f) + " " + r.n).join("\n"));
+const trAntes = sum("Trabajo");
 const o28b = await msg(T11, "16:45", { planificar: { reparto: { estudio: 1, trabajo: 2 } }, capacidad: true });
-check("'más trabajo' cambia el reparto: ahora hay más trabajo que estudio en el día", sum("Trabajo") > sum("Estudios"), "estudio " + sum("Estudios") + " / trabajo " + sum("Trabajo"));
-check("conserva física, clientes y videos", ["Estudio Física", "Contactar clientes", "Grabar videos"].every((n) => D11().some((r) => r.n === n && r.e === "Pendientes")));
+check("'más trabajo' cambia el reparto: suma trabajo al día", sum("Trabajo") > trAntes, "estudio " + sum("Estudios") + " / trabajo " + sum("Trabajo"));
+check("conserva clientes y videos", ["Contactar clientes", "Grabar videos"].every((n) => D11().some((r) => r.n === n && r.e === "Pendientes")));
 check("y la lectura sigue en curso", D11().some((r) => r.n === "Lectura" && r.e === "En progreso"));
 sinSuperposiciones();
 

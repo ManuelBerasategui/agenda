@@ -787,7 +787,7 @@ async function planificarDia(env, p, hoy, ahora, primero) {
       .sort((a, b) => ms(a.inicio) - ms(b.inicio)).filter((t) => { const k = norm(t.nombre); if (vistos.has(k)) return false; vistos.add(k); return true; })
       .map((t) => ({ nombre: t.nombre, habilidad: t.habilidad, min: t.habilidad === "Estudios" ? null : duracion(t), detalle: t.desc || "" }));
     /* las tareas puntuales que ya estaban van primero (como las había pedido); las materias genéricas no se duplican */
-    p.bloques = yaHabia.filter((b) => b.habilidad !== "Estudios" || !(p.bloques || []).some((x) => habDe(x.nombre, x.habilidad) === "Estudios")).concat(p.bloques || []);
+    p.bloques = yaHabia.filter((b) => b.habilidad !== "Estudios" || (!p.reparto && !(p.bloques || []).some((x) => habDe(x.nombre, x.habilidad) === "Estudios"))).concat(p.bloques || []);
   }
   /* lo flexible pendiente viejo se reemplaza por el plan nuevo (los hábitos y lo fijo se conservan) */
   vivas(cx).forEach((t) => { if (!t.hecho && t.estado !== "En progreso" && !t.evento && !cx.anclados.has(t.id) && !FIJO_NOMBRE.test(t.nombre) && !esHabito(t) && conHora(t) && ms(t.inicio) >= inicio - 5 * M) cambiar(cx, t, { archivar: true }); });
