@@ -139,6 +139,8 @@ function conTags(desc, antes, despues) {
   return d.trim();
 }
 const pausaDe = (dur) => (dur >= 60 * M ? 10 * M : 5 * M);
+/* Clases, consultas y parciales: se muestran aparte de lo que estudia por su cuenta */
+const ES_CLASE = /^(consulta|cursada|clase|parcial|examen|recuperatorio|final)\b/i;
 const FIJO_NOMBRE = /^(cursada|clase|consulta|parcial|examen|turno|reuni[oó]n|traslado|sue[ñn]o|colectivo|viaje|m[eé]dico|dentista)/i;
 const durDefecto = (nombre, hab) => comidaDe(nombre) ? (comidaDe(nombre) === "merienda" ? 20 : comidaDe(nombre) === "desayuno" ? 30 : 40) : hab === "Estudios" ? 50 : hab === "Trabajo" ? 30 : HABITOS[hab] || 30;
 const duracion = (t) => t.min || (conHora(t) ? Math.round((ms(t.fin) - ms(t.inicio)) / M) : 30);
@@ -269,6 +271,46 @@ async function registrarSinHora(cx, it) {
 }
 
 const notaLibro = (it) => it && it.libro && (it.libro.titulo || it.libro.pagina) ? "📖 " + (it.libro.titulo || "libro") + (it.libro.pagina ? " — pág. " + it.libro.pagina : "") : null;
+/* "Estudio" a secas en curso y después "hice 1:50 de física" (o al revés): es el MISMO bloque, no dos */
+function unificarEstudio(cx, L, ahora) {
+  if (cx.otroDia) return;
+  const suelto = (n) => !MATERIA.test(n) && !ES_CLASE.test(n);
+  for (const it of L) {
+    if (habDe(it.nombre, it.habilidad) !== "Estudios" || ES_CLASE.test(it.nombre)) continue;
+    const t = vivas(cx).find((x) => x.estado === "En progreso" && conHora(x) && x.habilidad === "Estudios" && !x.evento && !ES_CLASE.test(x.nombre) && ms(x.inicio) < ahora);
+    if (!t || (it.hasta && !it.recien && enHora(cx.dia, it.hasta) <= ms(t.inicio))) continue;
+    if (suelto(t.nombre) && MATERIA.test(it.nombre)) cambiar(cx, t, { nombre: it.nombre });
+    else if (suelto(it.nombre) && MATERIA.test(t.nombre)) it.nombre = t.nombre;
+  }
+}
+/* "hice 1:53 de física; también dormí de 16:00 a 16:20": si los minutos contados hacia atrás caen arriba de algo real, van al último rato libre donde entran */
+function ubicarLibre(cx, L, res, it, s, e, ahora) {
+  const hab = habDe(it.nombre, it.habilidad), dur = it.min * M;
+  const ocup = vivas(cx).filter((t) => conHora(t) && (t.hecho || t.estado === "En progreso") && !/sin registrar/i.test(t.nombre) && !parecido(t, it.nombre, hab)).map((t) => [ms(t.inicio), t.estado === "En progreso" ? Math.max(ms(t.fin), ahora) : ms(t.fin)])
+    .concat(L.filter((x) => x !== it && x.desde && x.hasta).map((x) => [enHora(cx.dia, x.desde), enHora(cx.dia, x.hasta)]))
+    .concat(res.filter((x) => x && !x.relleno).map((x) => [x.s, x.e])).filter((x) => x[1] > x[0]).sort((a, b) => a[0] - b[0]);
+  if (ocup.reduce((a, x) => a + Math.max(0, Math.min(e, x[1]) - Math.max(s, x[0])), 0) < 5 * M) return null;
+  let cur = Math.max(enHora(cx.dia, "05:00"), ahora - 8 * 3600e3); const libres = [];
+  for (const [a, b] of ocup) { if (a > cur) libres.push([cur, Math.min(a, ahora)]); cur = Math.max(cur, b); }
+  if (cur < ahora) libres.push([cur, ahora]);
+  const l = libres.filter(([a, b]) => b - a >= dur).pop();
+  return l ? { s: l[1] - dur, e: l[1] } : null;
+}
+/* Tiempo libre entre lo último anotado y 'e' (o el arranque de lo que está en curso). Infinity si no aplica: lo que cuenta está en curso, ya se anotó recién o no hay nada antes. */
+function libreHasta(cx, it, e) {
+  const hab = habDe(it.nombre, it.habilidad);
+  if (/tiempo muerto|vueltas|deambul|sue[ñn]o|dorm/i.test(it.nombre) && !(huecoReciente(cx, e, it))) return Infinity;
+  if (vivas(cx).some((t) => t.estado === "En progreso" && conHora(t) && parecido(t, it.nombre, hab) && ms(t.inicio) < e)) return Infinity;
+  if (vivas(cx).some((t) => t.hecho && conHora(t) && parecido(t, it.nombre, hab) && Math.abs(e - ms(t.fin)) <= 20 * M)) return Infinity;
+  const prev = vivas(cx).filter((t) => t.hecho && conHora(t) && ms(t.fin) <= e).map((t) => ms(t.fin));
+  if (!prev.length) return Infinity;
+  const curso = vivas(cx).filter((t) => t.estado === "En progreso" && conHora(t) && ms(t.inicio) <= e).map((t) => ms(t.inicio));
+  return Math.max(0, Math.min(e, ...curso) - Math.max(...prev));
+}
+/* El último "Sin registrar" de las últimas 5 h donde entra lo que cuenta */
+function huecoReciente(cx, ahora, it) {
+  return vivas(cx).filter((t) => t.hecho && !t.usado && conHora(t) && /^sin registrar/i.test(t.nombre) && ms(t.fin) <= ahora + M && ms(t.fin) > ahora - 5 * 3600e3 && (!(it.min > 0) || ms(t.fin) - ms(t.inicio) >= (it.min - 5) * M)).sort((a, b) => ms(b.fin) - ms(a.fin))[0];
+}
 async function procesarHecho(cx, items, ahora) {
   let L = (items || []).filter((x) => x && x.nombre);
   if (!cx.otroDia) L.forEach((it) => { if (it.recien && !it.hasta) { it.hasta = hm(ahora); if (it.desde && !(it.min > 0)) {} } });
@@ -290,6 +332,7 @@ async function procesarHecho(cx, items, ahora) {
     L = L.filter((x) => x.desde || x.hasta);
     if (!L.length) return;
   }
+  unificarEstudio(cx, L, ahora);
   const res = new Array(L.length);
   let cursor = ahora;
   const lista = L.length > 1 && !L.some((x) => x.desde || x.hasta);
@@ -305,6 +348,12 @@ async function procesarHecho(cx, items, ahora) {
       const pr = vivas(cx).find((t) => t.estado === "En progreso" && parecido(t, it.nombre, hab0) && conHora(t) && ms(t.inicio) + it.min * M <= e);
       if (pr) { s = ms(pr.inicio); e = s + it.min * M; }
     }
+    /* respuesta a "¿qué hiciste ahí?": no hay lugar libre desde lo último anotado y quedó un hueco "Sin registrar" -> va en ese hueco */
+    const sinLugar = isNaN(s) && !cx.otroDia && (!it.hasta || it.recien) ? libreHasta(cx, it, e) < 10 * M : false;
+    if (sinLugar) {
+      const h = huecoReciente(cx, ahora, it);
+      if (h) { res[i] = { it, s: ms(h.inicio), e: it.min > 0 ? Math.min(ms(h.fin), ms(h.inicio) + it.min * M) : ms(h.fin) }; continue; }
+    }
     if (isNaN(s) && it.min > 0) s = e - it.min * M;
     if (isNaN(s)) {
       if (/tiempo muerto|vueltas|deambul/i.test(it.nombre)) { res[i] = { it, relleno: true, e }; cursor = e; continue; }
@@ -316,6 +365,7 @@ async function procesarHecho(cx, items, ahora) {
       const plan = vivas(cx).find((t) => !t.hecho && t.estado !== "En progreso" && parecido(t, it.nombre, hab) && t.min > 0);
       const prev = vivas(cx).filter((t) => t.hecho && conHora(t) && ms(t.fin) <= e).sort((a, b) => ms(b.fin) - ms(a.fin))[0];
       if (prog) s = ms(prog.inicio);
+      else if (sinLugar && libreHasta(cx, it, e) < 3 * M) { cx.log.push("❓ no sé cuánto duró " + it.nombre + ", decime los minutos o de qué hora a qué hora"); continue; }
       else if (plan && conHora(plan) && ms(plan.inicio) < e && e - ms(plan.inicio) <= 4 * 3600e3) s = Math.max(ms(plan.inicio), prev ? ms(prev.fin) : 0, e - 150 * M);
       else if (plan) s = e - plan.min * M;
       else if (prev && e - ms(prev.fin) <= 4 * 3600e3) s = ms(prev.fin);
@@ -324,6 +374,10 @@ async function procesarHecho(cx, items, ahora) {
     if (/sue[ñn]o|dorm/i.test(it.nombre) && it.desde && it.hasta) { const hs = enHora(cx.dia, it.desde), he = enHora(cx.dia, it.hasta); s = hs; e = he > hs ? he : he + 24 * 3600e3; if (e - s > 16 * 3600e3) e -= 24 * 3600e3; }
     else if (it.desde && it.hasta && !(s < e)) e += 24 * 3600e3;
     if (!(s < e)) continue;
+    if (it.min > 0 && !it.desde && (!it.hasta || it.recien) && !cx.otroDia && !/sue[ñn]o|dorm/i.test(it.nombre)) {
+      const u = ubicarLibre(cx, L, res, it, s, e, ahora);
+      if (u) { res[i] = { it, s: u.s, e: u.e }; continue; }
+    }
     res[i] = { it, s, e }; cursor = s;
   }
   for (let i = 0; i < res.length; i++) {
@@ -362,6 +416,17 @@ function asumirComidas(cx, ahora, it) {
       cx.log.push("✔️ Asumí que " + (c === "almuerzo" ? "almorzaste" : c === "cena" ? "cenaste" : c === "merienda" ? "merendaste" : "desayunaste") + " " + hm(ms(t.inicio)) + "–" + hm(ms(t.fin)) + " (si no, decime)");
     }
   });
+}
+/* "ayer sí medité" puede llegar como corrección: si eso estaba pendiente (o penalizado) y no hecho, es algo HECHO */
+function corregirAHecho(cx, r) {
+  const pasan = (r.corregir || []).filter((it) => {
+    if (!it || !it.nombre) return false;
+    const hab = habDe(it.nombre, it.habilidad), igual = vivas(cx).filter((t) => parecido(t, it.nombre, hab));
+    return !igual.some((t) => t.hecho) && igual.some((t) => t.pen || esHabito(t));
+  });
+  if (!pasan.length) return;
+  r.corregir = r.corregir.filter((it) => pasan.indexOf(it) < 0);
+  r.hecho = (r.hecho || []).concat(pasan.filter((it) => !(r.hecho || []).some((h) => h && norm(h.nombre) === norm(it.nombre))));
 }
 /* Corrige la duración de algo ya registrado: mantiene la hora de fin y mueve el inicio (o al revés si se pisa) */
 function procesarCorregir(cx, items) {
@@ -751,7 +816,7 @@ function reordenar(cx, desdeMs, limiteForzado) {
     if (!esHabito(it.t) && (it.t.habilidad === "Estudios" || it.t.habilidad === "Trabajo")) {
       cambiar(cx, it.t, { archivar: true }); cx.sinTiempo = cx.sinTiempo || {}; cx.sinTiempo[it.t.nombre] = (cx.sinTiempo[it.t.nombre] || 0) + Math.round(it.dur / M); return;
     }
-    if (esHabito(it.t)) { if (it.t.sinHora) return; cambiar(cx, it.t, { inicio: cx.dia, fin: cx.dia }); cx.quitados.push(it.t.nombre + " (no entra en el horario, queda pendiente)"); }
+    if (esHabito(it.t)) { if (it.t.sinHora) { it.t.inicio = it.t.fin = cx.dia; return; } cambiar(cx, it.t, { inicio: cx.dia, fin: cx.dia }); cx.quitados.push(it.t.nombre + " (no entra en el horario, queda pendiente)"); }
     else { cambiar(cx, it.t, { archivar: true }); cx.quitados.push(it.t.nombre); }
   });
 }
@@ -911,6 +976,17 @@ async function informeHoras(env, hoy, dias) {
   if (mats.length) txt += "\n📚 Estudio por materia: " + mats.map((k) => k + " " + hh2(h.materias[k])).join(", ");
   if (conReg.length < dias) txt += "\n(" + (dias - conReg.length) + " de esos días no tienen nada registrado; cuentan como 0)";
   return txt;
+}
+/* Horas de un día, bloque por bloque, con clases/consultas aparte de lo que estudió por su cuenta */
+const hCorto = (m) => (m < 60 ? m + " min" : Math.floor(m / 60) + " h" + (m % 60 ? " " + (m % 60) + " min" : ""));
+function desglose(ts, titulo) {
+  const H = ts.filter((t) => t.hecho && !t.archivado && !/\(duplicado|\(sobrante/i.test(t.nombre)).sort((a, b) => (a.inicio < b.inicio ? -1 : 1));
+  const suma = (L) => L.reduce((a, t) => a + duracion(t), 0);
+  const lin = (L) => L.map((t) => "\n   " + (conHora(t) ? hm(ms(t.inicio)) + "–" + hm(ms(t.fin)) : "sin hora") + " " + t.nombre + " (" + hCorto(duracion(t)) + ")").join("");
+  const est = H.filter((t) => t.habilidad === "Estudios"), prop = est.filter((t) => !ES_CLASE.test(t.nombre)), cla = est.filter((t) => ES_CLASE.test(t.nombre)), tra = H.filter((t) => t.habilidad === "Trabajo");
+  return "📊 " + titulo + ":\n📚 " + hCorto(suma(prop)) + " de estudio por tu cuenta" + lin(prop) +
+    (cla.length ? "\n🏫 " + hCorto(suma(cla)) + " de clase o consulta" + lin(cla) + "\n   (todo junto: " + hCorto(suma(est)) + ")" : "") +
+    "\n💼 " + hCorto(suma(tra)) + " de trabajo" + lin(tra);
 }
 /* Resumen del día para Telegram y para el prompt */
 function totalesDe(ts) {
@@ -1202,6 +1278,7 @@ async function procesar(env, msg) {
       const c2 = await cargarDia(env, f);
       c2.otroDia = true;
       procesarBorrar(c2, otros[f].borrar);
+      corregirAHecho(c2, otros[f]);
       procesarCorregir(c2, otros[f].corregir);
       await procesarHecho(c2, otros[f].hecho, Math.min(ahoraMs, enHora(f, "04:59") + 24 * 3600e3));
       sanear(c2);
@@ -1216,6 +1293,7 @@ async function procesar(env, msg) {
     if (r.planificar && (!r.planificar.fecha || r.planificar.fecha === hoy)) {
       /* primero registra lo hecho, después arma el resto de hoy con todo lo que dijo */
       procesarBorrar(cx, r.borrar);
+      corregirAHecho(cx, r);
       procesarCorregir(cx, r.corregir);
       await procesarHecho(cx, r.hecho, ahoraMs);
       cerrarViejos(cx, ahoraMs);
@@ -1237,6 +1315,7 @@ async function procesar(env, msg) {
       cxFinal.log = cx.log.concat(cxFinal.log);
     } else {
       procesarBorrar(cx, r.borrar);
+      corregirAHecho(cx, r);
       procesarCorregir(cx, r.corregir);
       await procesarHecho(cx, r.hecho, ahoraMs);
       cerrarViejos(cx, ahoraMs);
@@ -1273,18 +1352,23 @@ async function procesar(env, msg) {
     if (gas.length) recs.push(...gas);
     const soloAgenda = !((r.hecho || []).length || r.ahora || (r.despues || []).length || (r.no_hace || []).length || (r.corregir || []).length || (r.borrar || []).length || (r.estado || []).length || r.planificar || r.fin_del_dia) && (r.fijos || []).every((x) => x && x.fecha && x.fecha !== hoy) && ((r.fijos || []).length || recs.length);
     const soloGasto = gas.length && !((r.hecho || []).length || r.ahora || (r.despues || []).length || r.planificar || (r.fijos || []).length);
+    /* "¿en qué horarios estudié ayer?", "¿de dónde sacaste 6 h 55?": contesta el código, bloque por bloque */
+    const dicho = texto || r.transcripcion || "";
+    const pideHoras = /(estudi|trabaj)/i.test(dicho) && /(cu[aá]nt[oa]s? (h|tiempo|estudi|trabaj)|cu[aá]nto|interval|en qu[eé] (horario|hora)|de d[oó]nde sac|por qu[eé] (dice|dec[ií]s|pon[eé]s|figura|me (sale|cont)))/i.test(dicho) && !/queda|meter|proyect|promedio|[uú]ltim[oa]s|semana|\bmes\b/i.test(dicho);
+    const diaPreg = !pideHoras ? null : /anteayer|antes de ayer/i.test(dicho) ? sumarDias(hoy, -2) : /\bayer\b/i.test(dicho) ? sumarDias(hoy, -1) : /de d[oó]nde sac|\bhoy\b/i.test(dicho) ? hoy : null;
+    /* la IA dice "ya lo acomodé" pero no cambió nada: no se confirma algo que no pasó */
+    const lineas = cx.log.concat(cxFinal === cx ? [] : cxFinal.log).join("\n").split("\n").filter((l) => l && !/^(📅|📖)/.test(l));
+    const pidio = ["hecho", "despues", "fijos", "no_hace", "corregir", "borrar", "estado", "recordatorios", "gastos"].some((k) => (r[k] || []).length) || r.ahora || r.planificar || r.fin_del_dia || r.dormir || Object.keys(otros).length;
+    if (r.respuesta && /(anot|acomod|corrij|correg|corrig|saqu[eé]|sum[eé]|borr[eé]|cambi[eé]|ajust|actualic|registr|^listo)/i.test(r.respuesta) && (lineas.length ? lineas.every((l) => l.startsWith("❓")) : !pidio && !recs.length && !gas.length && !r.horas_hoy && !diaPreg && !r.horas_periodo))
+      out = out.replace(r.respuesta + "\n", lineas.length ? "⚠️ Esto no lo pude anotar:\n" : "⚠️ No cambié nada. Si algo está mal, decime la actividad y de qué hora a qué hora fue.\n");
     if (cxFinal.log.length) out += "\n" + cxFinal.log.join("\n") + "\n";
     if (recs.length) out += "\n" + recs.join("\n") + "\n";
     /* preguntas de horas de estudio/trabajo en un período: responde el código con números exactos */
-    if (!r.planificar && (r.horas_hoy || (/cu[aá]nt/i.test(texto) && /(estudi|trabaj|f[ií]sica|inform|c[aá]lculo)/i.test(texto) && /hoy/i.test(texto) && !/queda|meter|proyect/i.test(texto)))) {
-      const hh3 = (m) => (m < 60 ? m + " min" : Math.floor(m / 60) + " h" + (m % 60 ? " " + (m % 60) + " min" : ""));
-      const hechos = vivas(cxFinal).filter((t) => t.hecho && !t.archivado);
-      const est = hechos.filter((t) => t.habilidad === "Estudios"), tra = hechos.filter((t) => t.habilidad === "Trabajo");
-      const porNom = (L) => { const o = {}; L.forEach((t) => { const k = t.nombre.replace(/^Estudio\s+/i, ""); o[k] = (o[k] || 0) + duracion(t); }); return Object.keys(o).map((k) => k + " " + hh3(o[k])).join(", "); };
-      const bloques = (L) => L.filter(conHora).map((t) => hm(ms(t.inicio)) + "–" + hm(ms(t.fin))).join(", ");
-      out = "📊 Hoy: " + hh3(est.reduce((a, t) => a + duracion(t), 0)) + " de estudio" + (est.length ? " (" + porNom(est) + "; " + bloques(est) + ")" : "") + " y " + hh3(tra.reduce((a, t) => a + duracion(t), 0)) + " de trabajo" + (tra.length ? " (" + bloques(tra) + ")" : "") + ".\n" + out.split("\n").slice(1).join("\n");
+    if (!r.planificar && (r.horas_hoy || (/cu[aá]nt/i.test(texto) && /(estudi|trabaj|f[ií]sica|inform|c[aá]lculo)/i.test(texto) && /hoy/i.test(texto) && !/queda|meter|proyect/i.test(texto)) || diaPreg === hoy) && !(diaPreg && diaPreg !== hoy)) {
+      out = desglose(cxFinal.ts, "Hoy") + "\n" + out.split("\n").slice(1).join("\n");
     }
     let dPreg = r.horas_periodo && +r.horas_periodo.dias;
+    if (diaPreg && diaPreg !== hoy) { dPreg = 0; try { const cd = await cargarDia(env, diaPreg); out += "\n" + desglose(cd.ts, diaSemana(diaPreg) + " " + diaPreg.slice(8) + "/" + diaPreg.slice(5, 7)) + "\n"; } catch (e) {} }
     if (r.planificar) dPreg = 0;
     if (!dPreg && !r.planificar && /(cu[aá]nt|promedio|m[aá]ximo|m[ií]nimo)/i.test(texto) && /(estudi|trabaj)/i.test(texto) && /([uú]ltim[oa]s?\s+\d+\s*d[ií]as|esta semana|este mes|este a[ñn]o|semana pasada|mes pasado)/i.test(texto)) {
       const m = texto.match(/(\d+)\s*d[ií]as/i); dPreg = m ? +m[1] : /mes/i.test(texto) ? 30 : /a[ñn]o/i.test(texto) ? 365 : 7;
@@ -1363,7 +1447,7 @@ async function penalizarDia(env, fecha) {
     } catch (e) {}
   }
   const H = await horasPorActividad(env, fecha, fecha);
-  return { n, pts, lista, estudio: H.tot.Estudios || 0, trabajo: H.tot.Trabajo || 0, sueno: H.noches[fecha] || 0 };
+  return { n, pts, lista, estudio: H.tot.Estudios || 0, clase: H.clases[fecha] || 0, trabajo: H.tot.Trabajo || 0, sueno: H.noches[fecha] || 0 };
 }
 
 /* Cada mañana deja creados los hábitos de hoy y de los 2 días siguientes (los que falten) */
@@ -1388,13 +1472,14 @@ async function asegurarHabitos(env, desdeFecha, dias) {
 const hhmm = (m) => { m = Math.round(m || 0); return Math.floor(m / 60) + " h " + pad(m % 60) + " min"; };
 async function horasPorActividad(env, desde, hasta) {
   const ts = (await tareasDesde(env, desde, sumarDias(hasta, 1))).filter((t) => t.hecho && t.inicio && diaDe(t) >= desde && diaDe(t) <= hasta && !/\(duplicado|\(sobrante/i.test(t.nombre));
-  const tot = {}, materias = {}, porDia = {}, noches = {}, siestas = {};
+  const tot = {}, materias = {}, porDia = {}, noches = {}, siestas = {}, clases = {};
   ts.forEach((t) => {
     const m = t.min || 0, d = diaDe(t);
     if (t.habilidad === "Sueño") { if (m >= 180) noches[d] = (noches[d] || 0) + m; else siestas[d] = (siestas[d] || 0) + m; return; }
     const k = t.habilidad || CATEGORIA(t.nombre) || "Otros";
     tot[k] = (tot[k] || 0) + m;
     porDia[d] = porDia[d] || {}; porDia[d][k] = (porDia[d][k] || 0) + m;
+    if (t.habilidad === "Estudios" && ES_CLASE.test(t.nombre)) clases[d] = (clases[d] || 0) + m;
     if (t.habilidad === "Estudios") { const mt = (t.nombre.match(MATERIA) || [/consulta|cursada|parcial/i.test(t.nombre) ? "Facultad" : "Otro"])[0]; const base = { fisica: "Física", informatica: "Informática", calculo: "Cálculo", organizaci: "Organizaciones", quimica: "Química", algebra: "Álgebra" }; const n = base[norm(mt)] || (mt.charAt(0).toUpperCase() + mt.slice(1).toLowerCase()); materias[n] = (materias[n] || 0) + m; }
   });
   /* tiempo muerto implícito: los ratos sin nada entre bloques (3 a 30 min), desde el primer bloque del día hasta el último */
@@ -1407,10 +1492,11 @@ async function horasPorActividad(env, desde, hasta) {
     if (h) { huecos[d] = Math.round(h); porDia[d]["Huecos entre bloques"] = Math.round(h); tot["Huecos entre bloques"] = (tot["Huecos entre bloques"] || 0) + Math.round(h); }
     if (pz) { porDia[d]["Pausas cortas"] = Math.round(pz); tot["Pausas cortas"] = (tot["Pausas cortas"] || 0) + Math.round(pz); }
   });
-  return { tot, materias, porDia, noches, siestas, huecos, dias: Object.keys(porDia).sort() };
+  return { tot, materias, porDia, noches, siestas, huecos, clases, dias: Object.keys(porDia).sort() };
 }
 
 /* Mensaje de cierre con consejos: números exactos por código, tono y propuesta por la IA */
+const conClase = (total, clase) => (clase ? hhmm(total - clase) + " por tu cuenta + " + hhmm(clase) + " de clase o consulta" : hhmm(total));
 async function consejoDelDia(env, dia) {
   const H = await horasPorActividad(env, sumarDias(dia, -6), dia);
   const hoy = H.porDia[dia] || {};
@@ -1423,11 +1509,11 @@ async function consejoDelDia(env, dia) {
   const prev = H.dias.filter((d) => d < dia), prom = (k) => prev.length ? Math.round(prev.reduce((a, d) => a + ((H.porDia[d] || {})[k] || 0), 0) / prev.length) : null;
   const muerto = (hoy["Tiempo muerto"] || 0) + (hoy["Huecos entre bloques"] || 0);
   const datos = {
-    dia, estudio_hoy: hhmm(hoy.Estudios), trabajo_hoy: hhmm(hoy.Trabajo), promedio_estudio_dias_anteriores: prom("Estudios") == null ? null : hhmm(prom("Estudios")), promedio_trabajo_dias_anteriores: prom("Trabajo") == null ? null : hhmm(prom("Trabajo")),
+    dia, estudio_hoy: hhmm(hoy.Estudios), de_eso_clases_o_consultas: hhmm(H.clases[dia]), estudio_por_su_cuenta: hhmm((hoy.Estudios || 0) - (H.clases[dia] || 0)), trabajo_hoy: hhmm(hoy.Trabajo), promedio_estudio_dias_anteriores: prom("Estudios") == null ? null : hhmm(prom("Estudios")), promedio_trabajo_dias_anteriores: prom("Trabajo") == null ? null : hhmm(prom("Trabajo")),
     tiempo_muerto_hoy: hhmm(muerto), de_eso_huecos_chicos_entre_bloques: hhmm(hoy["Huecos entre bloques"]), sin_registrar_hoy: hhmm(hoy["Sin registrar"]), social_hoy: hhmm(hoy.Social),
     habitos, sueno_anoche: H.noches[sumarDias(dia, -1)] ? hhmm(H.noches[sumarDias(dia, -1)]) : "sin registrar"
   };
-  let base = "🌙 Hoy estudiaste " + datos.estudio_hoy + " y trabajaste " + datos.trabajo_hoy + ". Tiempo muerto: " + datos.tiempo_muerto_hoy + ".";
+  let base = "🌙 Hoy estudiaste " + conClase(hoy.Estudios, H.clases[dia]) + " y trabajaste " + datos.trabajo_hoy + ". Tiempo muerto: " + datos.tiempo_muerto_hoy + ".";
   const falt = habitos.filter((x) => !x.hecho_hoy).map((x) => x.habito + (x.dias_seguidos_sin_hacer > 1 ? " (" + x.dias_seguidos_sin_hacer + " días sin hacerlo)" : ""));
   base += falt.length ? "\nTe faltó: " + falt.join(", ") + "." : "\nCumpliste todos los hábitos 💪";
   try {
@@ -1475,7 +1561,7 @@ export default {
           if (r.omitido) return;
           let m = "⏰ Cierre del día: ";
           m += r.n ? "hábitos sin cumplir: " + r.lista.join(", ") + ". Total: " + r.pts + " puntos perdidos." : "cumpliste todos tus hábitos, sin penalización.";
-          m += "\nEstudio: " + hhmm(r.estudio) + " · Trabajo: " + hhmm(r.trabajo) + ".";
+          m += "\nEstudio: " + conClase(r.estudio, r.clase) + " · Trabajo: " + hhmm(r.trabajo) + ".";
           const dia = fechaLogica(new Date(Date.now() - 10 * 60e3));
           const yaEnviado = (await tareasDesde(env, dia, sumarDias(dia, 1))).some((t) => /resumen enviado/.test(t.desc || ""));
           if (!yaEnviado) { try { m += "\n\n" + (await consejoDelDia(env, dia)); } catch (e) {} }

@@ -15,7 +15,7 @@ globalThis.fetch = async (u, o) => {
   if (u.includes("sendMessage")) { sent.push(body.text); return J({ ok: true }); }
   return J({ ok: true });
 };
-fs.writeFileSync("/tmp/fuzz_w.mjs", fs.readFileSync("/home/claude/agenda-repo/bot/worker.js", "utf8"));
+fs.writeFileSync("/tmp/fuzz_w.mjs", fs.readFileSync(new URL("./worker.js", import.meta.url), "utf8"));
 const W = (await import("/tmp/fuzz_w.mjs")).default;
 const env = { TELEGRAM_TOKEN: "T", NOTION_TOKEN: "N", GEMINI_KEY: "G", WEBHOOK_SECRET: "S", ALLOWED_CHAT_ID: "1" };
 const HAB = { "302dd23d-90e3-80ce-ba48-e8c2769cee44": "Estudios", "30edd23d-90e3-8043-b189-dcbda6a3d20f": "Trabajo", "302dd23d-90e3-80e3-99dc-f4ce6e8dbda8": "Lectura", "3cddd23d-90e3-8086-a032-c446ac8ab3fe": "Sueño", "302dd23d-90e3-8002-83b7-cfab600d68fa": "Ejercicio", "302dd23d-90e3-80f5-a84c-c2eb30e389ab": "Finanzas", "302dd23d-90e3-80d0-ae73-edf8d5d8f0a8": "Espiritual", "3b8dd23d-90e3-8044-a8be-d753d9a28e26": "Marca Personal" };

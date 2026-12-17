@@ -16,7 +16,7 @@ globalThis.fetch = async (u, o) => {
   if (u.includes("sendMessage")) { sent.push(body.text); return J({ ok: true }); }
   return J({ ok: true });
 };
-fs.writeFileSync("/tmp/suite_w.mjs", fs.readFileSync("/home/claude/agenda-repo/bot/worker.js", "utf8"));
+fs.writeFileSync("/tmp/suite_w.mjs", fs.readFileSync(new URL("./worker.js", import.meta.url), "utf8"));
 const W = (await import("/tmp/suite_w.mjs")).default;
 const env = { TELEGRAM_TOKEN: "T", NOTION_TOKEN: "N", GEMINI_KEY: "G", WEBHOOK_SECRET: "S", ALLOWED_CHAT_ID: "1" };
 const HAB = { "302dd23d-90e3-80ce-ba48-e8c2769cee44": "Estudios", "30edd23d-90e3-8043-b189-dcbda6a3d20f": "Trabajo", "302dd23d-90e3-80e3-99dc-f4ce6e8dbda8": "Lectura", "3cddd23d-90e3-8086-a032-c446ac8ab3fe": "Sueño", "302dd23d-90e3-8002-83b7-cfab600d68fa": "Ejercicio", "302dd23d-90e3-80f5-a84c-c2eb30e389ab": "Finanzas", "302dd23d-90e3-80d0-ae73-edf8d5d8f0a8": "Espiritual", "3b8dd23d-90e3-8044-a8be-d753d9a28e26": "Marca Personal" };
@@ -402,7 +402,7 @@ check("física 14:40–16:30 (termina ahora)", f2.some((r) => hrs(r) === "14:40�
 await msg(T12, "19:50", { hecho: [{ nombre: "Ejercicio", habilidad: "Ejercicio", desde: "11:40", hasta: "13:30" }] });
 check("el gimnasio no borra la física de la tarde", D12().filter((r) => r.n === "Estudio Física" && r.e === "Hecho").reduce((a, r) => a + r.m, 0) === 175);
 const o31 = await msg(T12, "19:51", { horas_hoy: true, respuesta: "Hoy estudiaste 2 horas y 15 minutos." }, "entonces cuantas horas estudie fisica hoy?");
-check("responde 2 h 55 min de estudio con los bloques", /📊 Hoy: 2 h 55 min de estudio \(Física 2 h 55 min; 09:39–10:44, 14:40–16:30\)/.test(o31) && !/2 horas y 15/.test(o31), o31);
+check("responde 2 h 55 min de estudio con los bloques", /2 h 55 min de estudio por tu cuenta\n\s+09:39–10:44 Estudio Física \(1 h 5 min\)\n\s+14:40–16:30/.test(o31) && !/2 horas y 15/.test(o31), o31);
 
 console.log("\n32) Domingo 22:55: plan del lunes (6 a 22:30), tareas de trabajo, física hasta el almuerzo, gym 14, 4 h trabajo / 5,5 estudio");
 reset();
@@ -453,6 +453,55 @@ await msg(T15, "17:21", { hecho: [{ nombre: "Trabajo Diario", habilidad: "Trabaj
 const o35b = await msg(T15, "17:43", { ahora: { nombre: "Lectura", habilidad: "Lectura", en: 0 }, respuesta: "Te quedaste en la 43." }, "por que pagina voy en el libro?");
 check("responde página 53 de hoy", /Te quedaste en: 📖 Zero to One — pág\. 53 \(lunes 14\/12\)/.test(o35b) && !/43/.test(o35b), o35b);
 check("la lectura de 25 min de hoy sigue hecha", rows().some((r) => r.n === "Lectura" && r.e === "Hecho" && r.m === 25));
+
+console.log("\n36) El bot pregunta por un hueco y la respuesta ('estuve cenando') llena ESE hueco, no 1 minuto (casos reales 13, 15 y 16/12)");
+for (const [caso, resp, conAhora] of [["sin minutos", { nombre: "Cena", detalle: "estuve cenando en ese rango" }, false], ["'recién'", { nombre: "Cena", recien: true }, false], ["con algo en curso, 12 min después", { nombre: "Cena" }, true], ["con minutos", { nombre: "Cena", min: 30 }, false]]) {
+  reset();
+  await msg("2026-12-15", "20:43", { hecho: [{ nombre: "Estudio Física", habilidad: "Estudios", desde: "20:00", hasta: "20:43" }] });
+  const p36 = await msg("2026-12-15", "22:06", { hecho: [{ nombre: "Trabajo Diario", habilidad: "Trabajo", min: 30 }], ...(conAhora ? { ahora: { nombre: "Marca Personal", habilidad: "Marca Personal", min: 30, en: 0 } } : {}) });
+  check(caso + ": pregunta por 20:43 a 21:36", /20:43 a 21:36/.test(p36), p36);
+  const o36 = await msg("2026-12-15", conAhora ? "22:18" : "22:07", { hecho: [resp] });
+  const c36 = buscar("Cena", "Hecho"), fin36 = resp.min ? "21:13" : "21:36";
+  check(caso + ": cena 20:43–" + fin36, c36.length === 1 && hora(c36[0].i) === "20:43" && hora(c36[0].f) === fin36, c36.map(hrs).join(", ") + " | " + o36);
+  const s36 = buscar("Sin registrar");
+  check(caso + ": el hueco se achica o desaparece", resp.min ? s36.length === 1 && hora(s36[0].i) === "21:13" && s36[0].m === 23 : !s36.length, s36.map(hrs).join(", "));
+  check(caso + ": el trabajo queda intacto", buscar("Trabajo Diario", "Hecho").some((r) => hora(r.i) === "21:36" && r.m === 30));
+  sinSuperposiciones();
+}
+reset();
+await msg("2026-12-15", "21:30", { hecho: [{ nombre: "Trabajo Diario", habilidad: "Trabajo", desde: "20:00", hasta: "21:30" }] });
+const o36b = await msg("2026-12-15", "21:31", { hecho: [{ nombre: "Cena" }] });
+check("sin hueco donde ponerla: pregunta los minutos en vez de anotar 1", !buscar("Cena", "Hecho").length && /no sé cuánto duró Cena/.test(o36b), o36b);
+
+console.log("\n37) Miércoles 16/12 real: estudio bien medido, sin 'Estudio' fantasma ni bloques encimados");
+reset();
+const T37 = "2026-12-16", H37 = () => rows().filter((r) => r.e === "Hecho" && r.i.length > 10);
+await cron(T37, "06:00", "0 9 * * *");
+await msg(T37, "08:22", { hecho: [{ nombre: "Trabajo Diario", habilidad: "Trabajo", min: 25 }], ahora: { nombre: "Estudio", habilidad: "Estudios", en: 0 } });
+await msg(T37, "10:27", { hecho: [{ nombre: "Estudio Física", habilidad: "Estudios", min: 110 }] });
+check("1 h 50 de física son 110 min, no 125", hechoMin("Estudios", T37) === 110, hechoMin("Estudios", T37));
+await msg(T37, "11:03", { hecho: [{ nombre: "Trabajo Diario", habilidad: "Trabajo", min: 15 }, { nombre: "Tiempo muerto", min: 15 }], ahora: { nombre: "Estudio", habilidad: "Estudios", en: 0 } });
+const a37 = await msg(T37, "11:26", { hecho: [{ nombre: "Estudio Física", habilidad: "Estudios", min: 20 }], fijos: [{ nombre: "Traslado a la facultad", desde: "12:00", min: 30 }, { nombre: "Consulta Física", habilidad: "Estudios", desde: "12:30", hasta: "14:30", min: 120 }] });
+check("sumar 20 min no avisa que se pisa con 'Estudio'", !/Se pisa con Estudio/.test(a37) && hechoMin("Estudios", T37) === 130, a37);
+await msg(T37, "15:15", { hecho: [{ nombre: "Consulta Física", habilidad: "Estudios", desde: "12:30", hasta: "14:30" }] });
+await msg(T37, "15:52", { hecho: [{ nombre: "Almuerzo", recien: true }], ahora: { nombre: "Estudio", habilidad: "Estudios", en: 0 } });
+const b37 = await msg(T37, "18:34", { hecho: [{ nombre: "Estudio Física", habilidad: "Estudios", min: 113 }, { nombre: "Siesta", habilidad: "Sueño", desde: "16:00", hasta: "16:20", min: 20 }] });
+check("1 h 53 va después de la siesta (16:41–18:34), no arriba de la consulta", H37().some((r) => r.n === "Estudio Física" && hora(r.i) === "16:41" && hora(r.f) === "18:34"), b37);
+check("consulta, almuerzo y siesta quedan enteros", H37().some((r) => r.n === "Consulta Física" && r.m === 120) && H37().some((r) => r.n === "Almuerzo") && H37().some((r) => r.n === "Siesta" && r.m === 20), b37);
+await msg(T37, "22:40", { hecho: [{ nombre: "Estudio Física", habilidad: "Estudios", min: 80, recien: true }] });
+sinSuperposiciones();
+const c37 = await msg(T37, "22:45", { respuesta: "Entendido, ya lo acomodo." }, "entonces fueron 5 horas de estudio, de donde sacaste 6 horas 55 minutos?");
+console.log(c37);
+check("la lista de lo que sigue no encima hábitos que no entraron", !/Marca Personal/.test(c37.split("Lo que sigue")[1] || ""), c37);
+check("separa 5 h 23 por su cuenta de 2 h de consulta", /5 h 23 min de estudio por tu cuenta/.test(c37) && /2 h de clase o consulta/.test(c37) && !/ya lo acomodo/.test(c37));
+const z37 = await msg(T37, "22:46", { respuesta: "Entendido, ya lo acomodo." }, "eso esta mal");
+check("no dice 'ya lo acomodo' si no cambió nada", /No cambié nada/.test(z37) && !/ya lo acomodo/.test(z37), z37);
+const d37 = await cron("2026-12-17", "05:00", "0 8 * * *");
+check("el cierre separa la consulta", /Estudio: 5 h 23 min por tu cuenta \+ 2 h 00 min de clase/.test(d37) && /Meditar \(-/.test(d37), d37);
+const e37 = await msg("2026-12-17", "08:27", { corregir: [{ nombre: "Meditar", habilidad: "Espiritual", min: 7, fecha: T37 }], respuesta: "Ahí le saqué la penalización a la meditación de ayer." }, "ayer si medite, no lo cuentes como penalizado. Ayer decis que estudie 8 horas y 15 minutos? DEcime los intervalos de tiempo en los que estudie ayer");
+console.log(e37);
+check("'ayer sí medité' saca la penalización de verdad", rows().some((r) => r.n === "Meditar" && r.e === "Hecho" && !r.pen && r.i === T37) && !/no encontré/.test(e37));
+check("contesta los intervalos de ayer", /miércoles 16\/12/.test(e37) && /16:41–18:34/.test(e37) && /12:30–14:30 Consulta/.test(e37));
 
 console.log("\n" + (fallas ? "❌ " + fallas + " fallas" : "✅ TODO OK"));
 if (fallas) console.log(tabla());
